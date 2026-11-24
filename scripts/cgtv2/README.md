@@ -12,7 +12,7 @@ Initializer resets and StorageSetter are omitted. The controller and bridge prox
 
 ## Register a production bundle
 
-Rust selects `crates/celo-alloy/consensus/upgrades/cgtv2/{mainnet,sepolia,chaos}.rlp`. Go selects `op-node/rollup/derive/upgrades/cgtv2/{mainnet,sepolia,chaos}.json`. Each network has its own compiled path. The checked-in production files are empty placeholders and return an unconfigured-bundle error; production never falls back to chain 1337's fixture.
+Rust selects `crates/celo-alloy/consensus/upgrades/cgtv2/{mainnet,sepolia,chaos,havoc}.rlp`. Go selects `op-node/rollup/derive/upgrades/cgtv2/{mainnet,sepolia,chaos,havoc}.json`. Havoc includes its deployment bundle and the generation snapshot next to its Go JSON. Empty bundles return an unconfigured-bundle error. Production never falls back to chain 1337's fixture.
 
 After generating and reviewing a network NUT JSON with the contracts team's production generator, install both client artifacts from that same input:
 
@@ -23,7 +23,7 @@ python3 scripts/cgtv2/import_bundle.py \
   --optimism /path/to/op-node-checkout
 ```
 
-Use `sepolia` or `chaos` for the other supported profiles. The command requires Foundry's `cast` for Keccak, writes the JSON bytes unchanged for Go, and encodes the 17 static deposits as an RLP list for Rust. It checks the schema, agreed intents/order, addresses, calldata and gas bounds before writing. No RPC or on-chain write occurs. Runtime Rust code decodes the compiled RLP and needs no JSON reader or new dependency.
+Use `sepolia`, `chaos` or `havoc` for the other supported profiles. The command requires Foundry's `cast` for Keccak, writes the JSON bytes unchanged for Go, and encodes the 17 static deposits as an RLP list for Rust. It checks the schema, agreed intents/order, addresses, calldata and gas bounds before writing. No RPC or on-chain write occurs. Runtime Rust code decodes the compiled RLP and needs no JSON reader or new dependency.
 
 The frozen RLP list contains the same ordinary EIP-2718 deposit bytes as the existing per-transaction fixture files. Reserve funding stays dynamic. Both clients compute the one-time gas allowance from the selected static deposits plus the 100,000 funding gas, and subtract that same allowance when recovering SystemConfig from the activation parent.
 

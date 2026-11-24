@@ -21,7 +21,7 @@ class ImportBundleTests(unittest.TestCase):
             root = Path(directory)
             source = root / "reviewed.json"
             source.write_text(json.dumps(self.bundle))
-            for network in ("mainnet", "sepolia", "chaos"):
+            for network in ("mainnet", "sepolia", "chaos", "havoc"):
                 rust, go = install(source, network, root / "kona", root / "optimism")
                 self.assertEqual(go.read_bytes(), source.read_bytes())
                 self.assertEqual(rust.read_bytes(), encode_bundle(self.bundle))

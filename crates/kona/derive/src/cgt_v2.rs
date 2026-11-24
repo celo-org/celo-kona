@@ -599,6 +599,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cgt_v2_havoc_uses_deployed_bridge_and_bundle() {
+        use celo_alloy_consensus::cgt_v2_group::{CELO_HAVOC_CHAIN_ID, CGT_V2_STEPS};
+
+        let (mut cfg, mut provider, parent, epoch) = setup();
+        Arc::make_mut(&mut cfg).l2_chain_id = CELO_HAVOC_CHAIN_ID.into();
+        let mut origin = CgtV2Origin::new(cfg.clone(), provider.clone());
+        assert_eq!(origin.amount(parent, epoch).await.unwrap(), None);
+
+        let bridge = alloy_primitives::address!("9be38ac012783d24c887ed1e36dcbcc02a76a247");
+        let migrated_amount = U256::from(999_991_000_000_000_000_000_000_000_u128);
+        provider.receipts[0].1 =
+            vec![receipt(bridge, cfg.deposit_contract_address, migrated_amount)];
+        let mut origin = CgtV2Origin::new(cfg, provider);
+        let amount = origin.amount(parent, epoch).await.unwrap().unwrap();
+        assert_eq!(amount, migrated_amount);
+        assert_eq!(
+            CgtV2UpgradeGroup::bundle_hash(CELO_HAVOC_CHAIN_ID).unwrap(),
+            alloy_primitives::b256!(
+                "6ce95d0150f50b5aba3dff225c7b0e9582acf194400ee95752f68358b5474226"
+            ),
+        );
+        let txs = CgtV2UpgradeGroup::deposits(CELO_HAVOC_CHAIN_ID, amount).unwrap();
+        assert_eq!(txs.len(), CGT_V2_STEPS);
+        assert_eq!(CgtV2UpgradeGroup::gas_limit(CELO_HAVOC_CHAIN_ID).unwrap(), 47_100_000);
+        let funding = txs.last().unwrap();
+        let reserve = 9_000_000_000_000_000_000_000_u128;
+        assert_eq!(funding.mint, reserve);
+        assert_eq!(funding.value, U256::from(reserve));
+    }
+
+    #[tokio::test]
     async fn cgt_v2_attributes_append_exact_group_and_restore_next_epoch() {
         use kona_derive::test_utils::TestAttributesBuilder;
         let (cfg, provider, parent, epoch) = setup();

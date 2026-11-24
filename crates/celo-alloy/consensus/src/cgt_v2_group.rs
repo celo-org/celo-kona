@@ -11,6 +11,8 @@ pub const CELO_MAINNET_CHAIN_ID: u64 = 42220;
 pub const CELO_SEPOLIA_CHAIN_ID: u64 = 11142220;
 /// Celo Chaos execution chain ID.
 pub const CELO_CHAOS_CHAIN_ID: u64 = 11162320;
+/// Celo Havoc execution chain ID.
+pub const CELO_HAVOC_CHAIN_ID: u64 = 33362320;
 /// Synthetic profile matching the frozen contract/NUT fixtures.
 pub const CGT_V2_FIXTURE_CHAIN_ID: u64 = 1337;
 
@@ -45,7 +47,7 @@ struct CgtV2NetworkEntry {
     params: CgtV2NetworkParams,
 }
 
-const NETWORKS: [CgtV2NetworkEntry; 3] = [
+const NETWORKS: [CgtV2NetworkEntry; 4] = [
     CgtV2NetworkEntry {
         chain_id: CELO_MAINNET_CHAIN_ID,
         params: CgtV2NetworkParams {
@@ -71,6 +73,15 @@ const NETWORKS: [CgtV2NetworkEntry; 3] = [
             retry_bundle_hash: None,
             total_supply: CGT_V2_TOTAL_SUPPLY,
             bundle: include_bytes!("../upgrades/cgtv2/chaos.rlp"),
+        },
+    },
+    CgtV2NetworkEntry {
+        chain_id: CELO_HAVOC_CHAIN_ID,
+        params: CgtV2NetworkParams {
+            celo_gas_bridge_l1: address!("9be38ac012783d24c887ed1e36dcbcc02a76a247"),
+            total_supply: CGT_V2_TOTAL_SUPPLY,
+            bundle: include_bytes!("../upgrades/cgtv2/havoc.rlp"),
+            retry_bundle_hash: None,
         },
     },
 ];

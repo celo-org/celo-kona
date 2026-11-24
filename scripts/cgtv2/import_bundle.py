@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "crates/celo-alloy/consensus/testdata/cgt_v2"
-NETWORKS = ("mainnet", "sepolia", "chaos")
+NETWORKS = ("mainnet", "sepolia", "chaos", "havoc")
 
 
 def rlp(value):
