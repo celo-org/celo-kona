@@ -102,6 +102,13 @@ impl CeloSnapshotManifestCommand {
             Some(blocks_per_file) => blocks_per_file,
             None => infer_blocks_per_file(&self.source_datadir)?,
         };
+        // The pinned `generate_manifest` plans `block.div_ceil(blocks_per_file)` chunks, treating
+        // the block number as a count, so it omits the chunk that starts at `block`.
+        eyre::ensure!(
+            block % blocks_per_file != 0,
+            "snapshot block {block} starts a static-file chunk, which would be omitted from the \
+             snapshot; capture again once the source has advanced past it"
+        );
 
         info!(
             target: "reth::cli",
@@ -395,6 +402,25 @@ mod tests {
         std::fs::write(dir.path().join("static_files/static_file_receipts_0_4"), b"").unwrap();
         assert!(max_header_block(dir.path()).is_err());
         assert!(reconcile_stage_checkpoints(dir.path(), Some(100), 11_142_220).is_err());
+    }
+
+    /// A tip on a chunk start is refused, since the pinned `generate_manifest` would omit its
+    /// chunk.
+    #[test]
+    fn execute_refuses_block_on_chunk_start() {
+        let dir = datadir_with_headers(5, 5);
+        let output = tempfile::tempdir().unwrap();
+        let err = CeloSnapshotManifestCommand {
+            source_datadir: dir.path().to_path_buf(),
+            base_url: None,
+            output_dir: output.path().to_path_buf(),
+            block: None,
+            chain_id: 11_142_220,
+            blocks_per_file: None,
+        }
+        .execute()
+        .unwrap_err();
+        assert!(err.to_string().contains("starts a static-file chunk"), "{err}");
     }
 
     /// Non-mainnet sources read the actual header tip without opening or creating MDBX.
