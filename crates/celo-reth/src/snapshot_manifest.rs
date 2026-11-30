@@ -152,7 +152,7 @@ fn reconcile_stage_checkpoints(
     chain_id: u64,
 ) -> Result<u64> {
     if chain_id != CELO_MAINNET_CHAIN_ID {
-        let block = resolve_block_against_tip(block_arg, max_header_block(source_datadir))?;
+        let block = resolve_block_against_tip(block_arg, max_header_block(source_datadir)?)?;
         info!(
             target: "reth::cli",
             chain_id,
@@ -233,11 +233,11 @@ fn resolve_block_against_tip(block_arg: Option<u64>, tip: Option<u64>) -> Result
 ///
 /// Used as the snapshot-tip fallback for non-mainnet sources, which are never opened as MDBX, so a
 /// read-only/static source (or one without a `Finish` checkpoint) still resolves a block.
-fn max_header_block(source_datadir: &Path) -> Option<u64> {
+fn max_header_block(source_datadir: &Path) -> Result<Option<u64>> {
     let directory = source_datadir.join("static_files");
     let directory = if directory.exists() { directory.as_path() } else { source_datadir };
-    let files = iter_static_files(directory).ok()?;
-    files.get(StaticFileSegment::Headers)?.last().map(|(range, _)| range.end())
+    let files = iter_static_files(directory)?;
+    Ok(files.get(StaticFileSegment::Headers).and_then(|f| f.last()).map(|(range, _)| range.end()))
 }
 
 /// Infers the static-file block span from header static-file ranges in the source datadir.
@@ -380,11 +380,21 @@ mod tests {
     fn max_header_block_reads_populated_tip() {
         for (tip, span) in [(0, 500_000), (7, 5)] {
             let dir = datadir_with_headers(tip, span);
-            assert_eq!(max_header_block(dir.path()), Some(tip));
-            assert_eq!(max_header_block(&dir.path().join("static_files")), Some(tip));
+            assert_eq!(max_header_block(dir.path()).unwrap(), Some(tip));
+            assert_eq!(max_header_block(&dir.path().join("static_files")).unwrap(), Some(tip));
         }
         let empty = tempfile::tempdir().unwrap();
-        assert_eq!(max_header_block(empty.path()), None);
+        assert_eq!(max_header_block(empty.path()).unwrap(), None);
+    }
+
+    /// An unreadable static file in any segment fails inference instead of skipping the tip check.
+    #[test]
+    fn unreadable_static_file_fails_tip_inference() {
+        let dir = datadir_with_headers(7, 5);
+        // A data file without its `.conf`, as left by a partial copy.
+        std::fs::write(dir.path().join("static_files/static_file_receipts_0_4"), b"").unwrap();
+        assert!(max_header_block(dir.path()).is_err());
+        assert!(reconcile_stage_checkpoints(dir.path(), Some(100), 11_142_220).is_err());
     }
 
     /// Non-mainnet sources read the actual header tip without opening or creating MDBX.
