@@ -98,22 +98,26 @@ fn migration_block_for(chain_id: u64) -> Option<u64> {
 pub enum PostDownloadAction {
     /// Run [`reconcile_migrated_index_checkpoints`].
     Reconcile,
-    /// Do nothing: the invocation downloaded nothing (a read-only `--list`), so the datadir must
-    /// not be opened or created.
+    /// Do nothing: the invocation downloaded nothing (`--list` or `--print-plan-json`), so the
+    /// datadir must not be opened or created.
     Skip,
 }
 
 /// Decide the post-`download` action from the download's parsed arguments.
 ///
-/// `--list` / `--list-snapshots` lists snapshots and downloads nothing, so return
-/// [`PostDownloadAction::Skip`]: even the read-only-looking reconciliation opens the datadir with
-/// `init_db`, which would give a listing command write side effects (and fail on an unwritable
-/// datadir). Every other invocation returns [`PostDownloadAction::Reconcile`]; whether the
-/// resulting datadir is actually bootable is decided authoritatively from the resolved reth.toml
-/// prune shape inside [`reconcile_migrated_index_checkpoints`], not from the raw download flags
-/// here.
+/// `--list` / `--list-snapshots` lists snapshots and `--print-plan-json` prints the archive plan;
+/// neither downloads anything, so return [`PostDownloadAction::Skip`]: even the
+/// read-only-looking reconciliation opens the datadir with `init_db`, which would give them write
+/// side effects (and fail on an unwritable datadir). Every other invocation returns
+/// [`PostDownloadAction::Reconcile`]; whether the resulting datadir is actually bootable is decided
+/// authoritatively from the resolved reth.toml prune shape inside
+/// [`reconcile_migrated_index_checkpoints`], not from the raw download flags here.
 pub fn post_download_action(matches: &ArgMatches) -> PostDownloadAction {
-    if matches.get_flag("list") { PostDownloadAction::Skip } else { PostDownloadAction::Reconcile }
+    if matches.get_flag("list") || matches.get_flag("print_plan_json") {
+        PostDownloadAction::Skip
+    } else {
+        PostDownloadAction::Reconcile
+    }
 }
 
 /// Whether `download` was invoked in upstream's legacy single-archive `--url` (`-u`) mode.
@@ -380,14 +384,20 @@ mod tests {
             .unwrap()
     }
 
-    /// `--list` downloads nothing, so the post-download step must skip (no datadir side effects).
+    /// `--list` and `--print-plan-json` download nothing, so the post-download step must skip (no
+    /// datadir side effects).
     #[test]
-    fn post_download_action_skips_list() {
-        let matches = download_matches(&["--chain", "celo", "--list"]);
-        assert_eq!(post_download_action(&matches), PostDownloadAction::Skip);
+    fn post_download_action_skips_list_and_plan() {
+        for args in [
+            ["--chain", "celo", "--list"].as_slice(),
+            ["--chain", "celo", "--full", "--print-plan-json"].as_slice(),
+        ] {
+            let matches = download_matches(args);
+            assert_eq!(post_download_action(&matches), PostDownloadAction::Skip, "{args:?}");
+        }
     }
 
-    /// Any non-`--list` download reconciles; bootability is decided later from the reth.toml prune
+    /// Any other download reconciles; bootability is decided later from the reth.toml prune
     /// shape (`assert_bootable_migrated_shape`), not from these flags.
     #[test]
     fn post_download_action_reconciles_non_list() {
