@@ -37,7 +37,7 @@ reth-rpc-traits = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 # Serde
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde = { workspace = true, features = ["derive"] }
 
 # arbitrary
