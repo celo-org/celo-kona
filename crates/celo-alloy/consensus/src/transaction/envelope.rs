@@ -5,10 +5,14 @@ use alloy_consensus::{
     EthereumTxEnvelope, Sealable, Sealed, SignableTransaction, Signed, TransactionEnvelope,
     TxEip1559, TxEip2930, TxEip7702, TxEnvelope, TxLegacy, error::ValueError,
 };
-#[cfg(feature = "k256")]
-use alloy_primitives::Address;
 use alloy_primitives::{B256, Bytes, Signature};
 use op_alloy_consensus::{OpPooledTransaction, OpTransaction, TxDeposit, TxPostExec};
+#[cfg(feature = "k256")]
+use {
+    alloy_consensus::{crypto::RecoveryError, transaction::SignerRecoverable},
+    alloy_primitives::Address,
+    std::vec::Vec,
+};
 
 /// The Ethereum [EIP-2718] Transaction Envelope, modified for Celo.
 ///
@@ -218,6 +222,54 @@ impl TryFrom<CeloTxEnvelope> for OpPooledTransaction {
     }
 }
 
+// A deposit carries no signature; its signer is its `from` address.
+#[cfg(feature = "k256")]
+impl SignerRecoverable for CeloTxEnvelope {
+    fn recover_signer(&self) -> Result<Address, RecoveryError> {
+        match self {
+            Self::Legacy(tx) => SignerRecoverable::recover_signer(tx),
+            Self::Eip2930(tx) => SignerRecoverable::recover_signer(tx),
+            Self::Eip1559(tx) => SignerRecoverable::recover_signer(tx),
+            Self::Eip7702(tx) => SignerRecoverable::recover_signer(tx),
+            Self::Cip64(tx) => SignerRecoverable::recover_signer(tx),
+            Self::Deposit(tx) => Ok(tx.from),
+        }
+    }
+
+    fn recover_signer_unchecked(&self) -> Result<Address, RecoveryError> {
+        match self {
+            Self::Legacy(tx) => SignerRecoverable::recover_signer_unchecked(tx),
+            Self::Eip2930(tx) => SignerRecoverable::recover_signer_unchecked(tx),
+            Self::Eip1559(tx) => SignerRecoverable::recover_signer_unchecked(tx),
+            Self::Eip7702(tx) => SignerRecoverable::recover_signer_unchecked(tx),
+            Self::Cip64(tx) => SignerRecoverable::recover_signer_unchecked(tx),
+            Self::Deposit(tx) => Ok(tx.from),
+        }
+    }
+
+    fn recover_with_buf(&self, buf: &mut Vec<u8>) -> Result<Address, RecoveryError> {
+        match self {
+            Self::Legacy(tx) => SignerRecoverable::recover_with_buf(tx, buf),
+            Self::Eip2930(tx) => SignerRecoverable::recover_with_buf(tx, buf),
+            Self::Eip1559(tx) => SignerRecoverable::recover_with_buf(tx, buf),
+            Self::Eip7702(tx) => SignerRecoverable::recover_with_buf(tx, buf),
+            Self::Cip64(tx) => SignerRecoverable::recover_with_buf(tx, buf),
+            Self::Deposit(tx) => Ok(tx.from),
+        }
+    }
+
+    fn recover_unchecked_with_buf(&self, buf: &mut Vec<u8>) -> Result<Address, RecoveryError> {
+        match self {
+            Self::Legacy(tx) => SignerRecoverable::recover_unchecked_with_buf(tx, buf),
+            Self::Eip2930(tx) => SignerRecoverable::recover_unchecked_with_buf(tx, buf),
+            Self::Eip1559(tx) => SignerRecoverable::recover_unchecked_with_buf(tx, buf),
+            Self::Eip7702(tx) => SignerRecoverable::recover_unchecked_with_buf(tx, buf),
+            Self::Cip64(tx) => SignerRecoverable::recover_unchecked_with_buf(tx, buf),
+            Self::Deposit(tx) => Ok(tx.from),
+        }
+    }
+}
+
 // =============================================================================
 // CeloTxEnvelope additional methods
 // =============================================================================
@@ -319,46 +371,6 @@ impl CeloTxEnvelope {
             tx @ EthereumTxEnvelope::<T>::Eip4844(_) => Err(tx),
             EthereumTxEnvelope::Eip7702(tx) => Ok(tx.into()),
         }
-    }
-
-    /// Recover the signer of the transaction.
-    ///
-    /// If this transaction is a [`TxDeposit`] transaction this returns the deposit transaction's
-    /// `from` address.
-    #[cfg(feature = "k256")]
-    pub fn recover_signer(&self) -> Result<Address, alloy_primitives::SignatureError> {
-        match self {
-            Self::Legacy(tx) => tx.recover_signer(),
-            Self::Eip2930(tx) => tx.recover_signer(),
-            Self::Eip1559(tx) => tx.recover_signer(),
-            Self::Eip7702(tx) => tx.recover_signer(),
-            Self::Cip64(tx) => tx.recover_signer(),
-            Self::Deposit(tx) => Ok(tx.inner().from),
-        }
-    }
-
-    /// Recover the signer and return a new [`alloy_consensus::transaction::Recovered`] instance
-    /// containing both the transaction and the recovered signer address.
-    ///
-    /// If this transaction is a [`TxDeposit`] transaction this returns the deposit transaction's
-    /// `from` address.
-    #[cfg(feature = "k256")]
-    pub fn try_into_recovered(
-        self,
-    ) -> Result<alloy_consensus::transaction::Recovered<Self>, alloy_consensus::crypto::RecoveryError>
-    {
-        let signer = self.recover_signer()?;
-        Ok(alloy_consensus::transaction::Recovered::new_unchecked(self, signer))
-    }
-
-    /// Recover the signer of the transaction and returns a `Recovered<&Self>`
-    #[cfg(feature = "k256")]
-    pub fn try_to_recovered_ref(
-        &self,
-    ) -> Result<alloy_consensus::transaction::Recovered<&Self>, alloy_primitives::SignatureError>
-    {
-        let signer = self.recover_signer()?;
-        Ok(alloy_consensus::transaction::Recovered::new_unchecked(self, signer))
     }
 
     /// Returns mutable access to the input bytes.
@@ -485,7 +497,7 @@ mod tests {
     use super::*;
     use alloy_consensus::SignableTransaction;
     use alloy_eips::{Decodable2718, Encodable2718, eip2930::AccessList};
-    use alloy_primitives::{Address, Signature, TxKind, U256, address, hex};
+    use alloy_primitives::{Address, Signature, TxKind, U256, address, hex, uint};
     use alloy_rlp::Decodable;
     use std::vec;
 
@@ -648,6 +660,45 @@ mod tests {
             CeloTxType::Deposit,
         ];
         assert_eq!(CeloTxType::ALL.to_vec(), all);
+    }
+
+    /// EIP-2: a high-`s` signature recovers to the same signer as its low-`s` twin, so the
+    /// checked methods must reject it and only the unchecked ones may accept it.
+    #[test]
+    #[cfg(feature = "k256")]
+    fn high_s_signature_recovers_only_unchecked() {
+        const SECP256K1N: U256 =
+            uint!(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141_U256);
+        let low = Signature::test_signature();
+        let high = Signature::new(low.r(), SECP256K1N - low.s(), !low.v());
+        let mut buf = Vec::new();
+
+        for tx in [
+            CeloTypedTransaction::Legacy(TxLegacy::default()),
+            CeloTypedTransaction::Eip2930(TxEip2930::default()),
+            CeloTypedTransaction::Eip1559(TxEip1559::default()),
+            CeloTypedTransaction::Eip7702(TxEip7702::default()),
+            CeloTypedTransaction::Cip64(TxCip64::default()),
+        ] {
+            let high_s = CeloTxEnvelope::new_unhashed(tx.clone(), high);
+            let low_s = CeloTxEnvelope::new_unhashed(tx, low);
+            let signer = low_s.recover_signer().unwrap();
+            assert_eq!(low_s.recover_with_buf(&mut buf).unwrap(), signer);
+
+            high_s.recover_signer().unwrap_err();
+            high_s.recover_with_buf(&mut buf).unwrap_err();
+            high_s.try_to_recovered_ref().unwrap_err();
+            assert_eq!(high_s.recover_signer_unchecked().unwrap(), signer);
+            assert_eq!(high_s.recover_unchecked_with_buf(&mut buf).unwrap(), signer);
+            high_s.try_into_recovered().unwrap_err();
+        }
+
+        let from = Address::repeat_byte(0x42);
+        let deposit = CeloTxEnvelope::from(TxDeposit { from, ..Default::default() });
+        assert_eq!(deposit.recover_signer().unwrap(), from);
+        assert_eq!(deposit.recover_with_buf(&mut buf).unwrap(), from);
+        assert_eq!(deposit.recover_signer_unchecked().unwrap(), from);
+        assert_eq!(deposit.recover_unchecked_with_buf(&mut buf).unwrap(), from);
     }
 
     #[test]

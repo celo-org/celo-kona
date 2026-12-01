@@ -18,11 +18,7 @@ use crate::{
         pooled::CeloPooledTransaction,
     },
 };
-use alloy_consensus::{
-    Sealed,
-    crypto::RecoveryError,
-    transaction::{SignerRecoverable, TxHashRef},
-};
+use alloy_consensus::{Sealed, transaction::TxHashRef};
 use alloy_primitives::B256;
 use op_alloy_consensus::TxDeposit;
 use reth_primitives_traits::InMemorySize;
@@ -70,48 +66,6 @@ impl InMemorySize for CeloTypedTransaction {
 impl TxHashRef for CeloTxEnvelope {
     fn tx_hash(&self) -> &B256 {
         Self::hash(self)
-    }
-}
-
-impl SignerRecoverable for CeloTxEnvelope {
-    fn recover_signer(&self) -> Result<alloy_primitives::Address, RecoveryError> {
-        let signature_hash = match self {
-            Self::Legacy(tx) => tx.signature_hash(),
-            Self::Eip2930(tx) => tx.signature_hash(),
-            Self::Eip1559(tx) => tx.signature_hash(),
-            Self::Eip7702(tx) => tx.signature_hash(),
-            Self::Cip64(tx) => tx.signature_hash(),
-            Self::Deposit(tx) => return Ok(tx.from),
-        };
-        let signature = match self {
-            Self::Legacy(tx) => tx.signature(),
-            Self::Eip2930(tx) => tx.signature(),
-            Self::Eip1559(tx) => tx.signature(),
-            Self::Eip7702(tx) => tx.signature(),
-            Self::Cip64(tx) => tx.signature(),
-            Self::Deposit(_) => unreachable!(),
-        };
-        alloy_consensus::crypto::secp256k1::recover_signer(signature, signature_hash)
-    }
-
-    fn recover_signer_unchecked(&self) -> Result<alloy_primitives::Address, RecoveryError> {
-        let signature_hash = match self {
-            Self::Legacy(tx) => tx.signature_hash(),
-            Self::Eip2930(tx) => tx.signature_hash(),
-            Self::Eip1559(tx) => tx.signature_hash(),
-            Self::Eip7702(tx) => tx.signature_hash(),
-            Self::Cip64(tx) => tx.signature_hash(),
-            Self::Deposit(tx) => return Ok(tx.from),
-        };
-        let signature = match self {
-            Self::Legacy(tx) => tx.signature(),
-            Self::Eip2930(tx) => tx.signature(),
-            Self::Eip1559(tx) => tx.signature(),
-            Self::Eip7702(tx) => tx.signature(),
-            Self::Cip64(tx) => tx.signature(),
-            Self::Deposit(_) => unreachable!(),
-        };
-        alloy_consensus::crypto::secp256k1::recover_signer_unchecked(signature, signature_hash)
     }
 }
 
