@@ -776,6 +776,22 @@ mod tests {
         assert_eq!(again, deser, "{reser}");
     }
 
+    #[test]
+    fn serde_parses_inside_rpc_wrapper_types() {
+        // The visitor buffers values as `RawValue`, which serde's `flatten`/`untagged`
+        // buffering cannot drive. Guards the reth RPC wrappers that carry requests.
+        let req = r#"{"to": "0x0000000000000000000000000000000000000000", "feeCurrency": "0x765DE816845861e75A25fCA122bb6898B8B1282a"}"#;
+
+        let bundle: alloy_rpc_types_eth::Bundle<CeloTransactionRequest> =
+            serde_json::from_str(&format!(r#"{{"transactions": [{req}]}}"#)).unwrap();
+        assert_eq!(bundle.transactions[0].fee_currency, Some(sample_fc()));
+
+        let payload: alloy_rpc_types_eth::simulate::SimulatePayload<CeloTransactionRequest> =
+            serde_json::from_str(&format!(r#"{{"blockStateCalls": [{{"calls": [{req}]}}]}}"#))
+                .unwrap();
+        assert_eq!(payload.block_state_calls[0].calls[0].fee_currency, Some(sample_fc()));
+    }
+
     // -----------------------------------------------------------------------
     // Building CIP-64 typed transactions.
     // -----------------------------------------------------------------------
