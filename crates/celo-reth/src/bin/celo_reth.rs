@@ -41,7 +41,7 @@ use reth_node_core::{
 };
 use reth_node_metrics::recorder::install_prometheus_recorder;
 use reth_optimism_chainspec::OpChainSpec;
-use reth_optimism_cli::Cli;
+use reth_optimism_cli::{Cli, commands::op_proofs};
 use reth_optimism_exex::OpProofsExEx;
 use reth_optimism_rpc::{
     debug::{DebugApiExt, DebugApiOverrideServer},
@@ -65,6 +65,7 @@ const RE_EXECUTE: &str = "re-execute";
 const DOWNLOAD: &str = "download";
 const SNAPSHOT_MANIFEST: &str = "snapshot-manifest";
 const CELO_MIGRATE_V2: &str = "celo-migrate-v2";
+const PROOFS: &str = "proofs";
 
 /// All Celo-intercepted subcommand names. Each one is dispatched in `run_celo_subcommand`
 /// against `CeloNode` instead of letting op-reth's `Cli` route it to `OpNode`.
@@ -78,13 +79,8 @@ const CELO_SUBCOMMANDS: &[&str] = &[
     DOWNLOAD,
     SNAPSHOT_MANIFEST,
     CELO_MIGRATE_V2,
+    PROOFS,
 ];
-
-// TODO: `proofs unwind` is intentionally NOT intercepted: its upstream `execute<N>` binds
-// `N::Primitives = OpPrimitives`, which `CeloNode` can't satisfy. It will panic on the
-// first CIP-64 transaction it touches. See https://github.com/celo-org/celo-kona/issues/189
-// for the port plan. `proofs init` and `proofs prune` are safe on the op-reth dispatch
-// (no tx decoding).
 
 /// Default snapshot manifest URLs for `celo-reth download`, served from the cLabs-operated
 /// `snapshots.celo.org` publication endpoint. Override the upstream `--manifest-url` default
@@ -158,6 +154,9 @@ enum CeloCommand {
     /// force a pipeline rebuild over the dummy pre-migration blocks).
     #[command(name = CELO_MIGRATE_V2)]
     CeloMigrateV2(Box<CeloMigrateV2Command>),
+    /// Manage storage of historical proofs in expanded trie db in fault proof window.
+    #[command(name = PROOFS)]
+    Proofs(Box<op_proofs::Command<CeloChainSpecParser>>),
 }
 
 impl CeloCommand {
@@ -172,6 +171,7 @@ impl CeloCommand {
             Self::Download(command) => command.chain_spec(),
             Self::SnapshotManifest(_) => None,
             Self::CeloMigrateV2(_) => None,
+            Self::Proofs(command) => command.chain_spec(),
         }
     }
 }
@@ -583,6 +583,10 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
         CeloCommand::CeloMigrateV2(cmd) => {
             let runtime = runner.runtime();
             runner.run_blocking_until_ctrl_c(cmd.execute(runtime))
+        }
+        CeloCommand::Proofs(cmd) => {
+            let runtime = runner.runtime();
+            runner.run_blocking_until_ctrl_c(cmd.execute::<CeloNode>(runtime))
         }
     }
 }
