@@ -19,7 +19,7 @@ just fmt-native-fix        # Fix formatting with nightly (alias: just f)
 just hack                  # cargo hack check --no-default-features (verifies no-std builds)
 just setup                 # Install the pre-commit nightly-fmt hook
 just test-trybuild         # Compile-fail guard for celo_revm::units (slow, split out of `just test`)
-just check-udeps           # Unused-dependency check (nightly; CI pins CELO_UDEPS_TOOLCHAIN)
+just check-udeps           # Unused-dependency check (pinned toolchain via RUSTC_BOOTSTRAP)
 cargo test -p <crate>      # Test single crate
 cargo build -p celo-reth   # Build single crate
 ```
