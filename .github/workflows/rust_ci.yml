@@ -133,10 +133,16 @@ jobs:
         with:
           tool: cargo-udeps@0.1.61
           fallback: none
+      # cargo-udeps' bundled libgit2 intermittently segfaults while fetching
+      # git dependencies. Fetch them with the toolchain's cargo instead and run
+      # udeps offline, so it fails loudly if it ever tries to fetch again.
+      - name: Fetch dependencies
+        run: cargo fetch --locked
       - name: cargo udeps
         run: just check-udeps
         env:
           CELO_UDEPS_TOOLCHAIN: nightly-2026-05-17
+          CARGO_NET_OFFLINE: "true"
   cargo-hack:
     runs-on: ubuntu-latest
     timeout-minutes: 40
