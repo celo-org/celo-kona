@@ -837,6 +837,16 @@ mod tests {
         assert_eq!(FeeCurrencyLimits::parse_limits(&rendered), limits);
     }
 
+    /// `proofs unwind` decodes block bodies, so it must dispatch against `CeloNode`. If the Celo
+    /// parse rejects it, argv falls through to op-reth's `OpNode` dispatch and panics on CIP-64.
+    #[test]
+    fn test_proofs_routes_to_celo_cli() {
+        let argv = argv(&["celo-reth", "-v", "proofs", "unwind", "--target", "5"]);
+        let matches = celo_cli_command().try_get_matches_from(&argv).expect("proofs must parse");
+        let cli = CeloCli::from_arg_matches(&matches).expect("proofs must parse");
+        assert!(matches!(cli.command, CeloCommand::Proofs(_)));
+    }
+
     #[test]
     fn test_render_fee_currency_limits_of_an_empty_map_is_empty() {
         assert_eq!(render_fee_currency_limits(&HashMap::new()), "");
