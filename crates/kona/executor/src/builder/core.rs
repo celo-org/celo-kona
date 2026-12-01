@@ -285,6 +285,63 @@ mod test {
         );
     }
 
+    /// A high-`s` signature (EIP-2) recovers to the original signer, so a batch poster can flip
+    /// `s` without the user's key. celo-reth rejects such a transaction, and the proof must agree.
+    #[rstest]
+    #[case::eip1559("sepolia-native-celo-tx_block-2343822.tar.gz")]
+    #[case::cip64("sepolia-cip64-erc20-transfer-tx_block-2346450.tar.gz")]
+    #[tokio::test]
+    async fn high_s_transaction_makes_payload_invalid(#[case] fixture_name: &str) {
+        use super::*;
+        use crate::test_utils::{LoadedCeloExecutorTestFixture, load_test_fixture};
+        use alloy_consensus::{SignableTransaction, crypto::InvalidSignatureS};
+        use alloy_eips::{Decodable2718, Encodable2718};
+        use alloy_primitives::{Sealable, Signature, U256, uint};
+        use celo_alloy_consensus::CeloTxEnvelope;
+        use kona_mpt::NoopTrieHinter;
+
+        const SECP256K1N: U256 =
+            uint!(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141_U256);
+        let flip_s = |sig: &Signature| Signature::new(sig.r(), SECP256K1N - sig.s(), !sig.v());
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata").join(fixture_name);
+        let LoadedCeloExecutorTestFixture { fixture_dir: _fixture_dir, mut fixture, provider } =
+            load_test_fixture(path).await;
+        let mut flipped = 0;
+        for raw in fixture.executing_payload.transactions.as_mut().unwrap() {
+            let tx: CeloTxEnvelope = match CeloTxEnvelope::decode_2718(&mut raw.as_ref()).unwrap() {
+                CeloTxEnvelope::Deposit(_) => continue,
+                CeloTxEnvelope::Eip1559(tx) => {
+                    let sig = flip_s(tx.signature());
+                    tx.strip_signature().into_signed(sig).into()
+                }
+                CeloTxEnvelope::Cip64(tx) => {
+                    let sig = flip_s(tx.signature());
+                    tx.strip_signature().into_signed(sig).into()
+                }
+                tx => panic!("unexpected transaction in fixture: {tx:?}"),
+            };
+            *raw = tx.encoded_2718().into();
+            flipped += 1;
+        }
+        assert_eq!(flipped, 1, "fixture must contain one user transaction");
+
+        let mut builder = CeloStatelessL2Builder::new(
+            &fixture.rollup_config,
+            CeloEvmFactory::default(),
+            provider,
+            NoopTrieHinter,
+            fixture.parent_header.seal_slow(),
+        );
+        let error = builder.build_block(fixture.executing_payload).unwrap_err();
+        let ExecutorError::Recovery(err) = &error else { panic!("unexpected error: {error}") };
+        assert!(
+            core::error::Error::source(err).is_some_and(|source| source.is::<InvalidSignatureS>()),
+            "must fail on the EIP-2 low-s rule, not on decoding: {err:?}"
+        );
+        assert!(error.is_invalid_payload(), "must trigger the deposit-only replacement");
+    }
+
     #[rstest]
     #[tokio::test]
     async fn test_statelessly_execute_block(

@@ -1,5 +1,7 @@
 //! Celo-specific payload attribute helpers.
 
+#[cfg(feature = "k256")]
+use alloy_consensus::transaction::SignerRecoverable;
 use alloy_eips::eip2718::{Eip2718Result, WithEncoded};
 use celo_alloy_consensus::{CeloTxEnvelope, decode_2718_canonical};
 use op_alloy_rpc_types_engine::OpPayloadAttributes;
