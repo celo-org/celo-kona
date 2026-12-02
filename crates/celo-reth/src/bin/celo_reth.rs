@@ -688,8 +688,8 @@ async fn launch_celo_node(
         };
 
     // Single consolidated extend_rpc_modules. Installs:
-    //   1. proofs-history CeloEthApiProofs + DebugApiExt (override eth_getProof and the debug_*
-    //      sidecar methods) — only when enabled
+    //   1. proofs-history CeloEthApiProofs + DebugApiExt (override eth_getProof on the RPC and auth
+    //      ports, and the debug_* sidecar methods) — only when enabled
     //   2. Celo gas / fee-history / tx modules — always; admin module only on transports where the
     //      `admin` namespace is enabled
     let handle = node_builder
@@ -704,6 +704,8 @@ async fn launch_celo_node(
                 );
                 let api_ext =
                     CeloEthApiProofs::new(ctx.registry.eth_api().clone(), storage_rpc.clone());
+                let auth_api_ext =
+                    CeloEthApiProofs::new(ctx.registry.eth_api().clone(), storage_rpc.clone());
                 let debug_ext = DebugApiExt::new(
                     ctx.node().provider().clone(),
                     ctx.registry.eth_api().clone(),
@@ -712,10 +714,13 @@ async fn launch_celo_node(
                     ctx.node().evm_config().clone(),
                 );
                 let eth_replaced = ctx.modules.replace_configured(api_ext.into_rpc())?;
+                let auth_eth_replaced =
+                    ctx.auth_module.replace_auth_methods(auth_api_ext.into_rpc())?;
                 let debug_replaced = ctx.modules.replace_configured(debug_ext.into_rpc())?;
                 info!(
                     target: "reth::cli",
                     eth_replaced,
+                    auth_eth_replaced,
                     debug_replaced,
                     "Proofs-history RPC overrides installed"
                 );
