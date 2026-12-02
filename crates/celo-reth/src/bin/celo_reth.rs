@@ -14,6 +14,7 @@ use celo_reth::{
     payload::{
         DEFAULT_FEE_CURRENCY_LIMIT_FRACTION, FeeCurrencyLimits, parse_fee_currency_fraction,
     },
+    proofs_rpc::CeloEthApiProofs,
     rpc::{
         celo_admin_module, celo_fee_history_module, celo_gas_price_module, celo_tx_module,
         make_celo_fee_api,
@@ -45,7 +46,7 @@ use reth_optimism_cli::Cli;
 use reth_optimism_exex::OpProofsExEx;
 use reth_optimism_rpc::{
     debug::{DebugApiExt, DebugApiOverrideServer},
-    eth::proofs::{EthApiExt, EthApiOverrideServer},
+    eth::proofs::EthApiOverrideServer,
 };
 use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
 use reth_rpc_server_types::RethRpcModule;
@@ -687,8 +688,8 @@ async fn launch_celo_node(
         };
 
     // Single consolidated extend_rpc_modules. Installs:
-    //   1. proofs-history EthApiExt + DebugApiExt (override eth_getProof and the debug_* sidecar
-    //      methods) — only when enabled
+    //   1. proofs-history CeloEthApiProofs + DebugApiExt (override eth_getProof and the debug_*
+    //      sidecar methods) — only when enabled
     //   2. Celo gas / fee-history / tx modules — always; admin module only on transports where the
     //      `admin` namespace is enabled
     let handle = node_builder
@@ -701,7 +702,8 @@ async fn launch_celo_node(
                     target: "reth::cli",
                     "Installing proofs-history RPC overrides (eth_getProof, debug_executePayload)"
                 );
-                let api_ext = EthApiExt::new(ctx.registry.eth_api().clone(), storage_rpc.clone());
+                let api_ext =
+                    CeloEthApiProofs::new(ctx.registry.eth_api().clone(), storage_rpc.clone());
                 let debug_ext = DebugApiExt::new(
                     ctx.node().provider().clone(),
                     ctx.registry.eth_api().clone(),

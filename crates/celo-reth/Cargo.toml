@@ -62,6 +62,7 @@ alloy-consensus.workspace = true
 alloy-op-evm.workspace = true
 alloy-rpc-types-engine.workspace = true
 alloy-rpc-types-eth.workspace = true
+alloy-serde.workspace = true
 op-alloy-consensus.workspace = true
 op-alloy-rpc-types.workspace = true
 op-alloy-rpc-types-engine.workspace = true
@@ -135,7 +136,7 @@ zstd.workspace = true
 
 [dev-dependencies]
 alloy-network.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 proptest = "1.11"
 metrics-util = "0.20"
 reth-node-builder = { workspace = true, features = ["test-utils"] }

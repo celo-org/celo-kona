@@ -82,6 +82,9 @@ pub mod download_repair;
 #[cfg(feature = "std")]
 pub mod snapshot_manifest;
 
+#[cfg(feature = "std")]
+pub mod proofs_rpc;
+
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod test_utils;
 
