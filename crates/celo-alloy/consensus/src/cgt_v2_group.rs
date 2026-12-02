@@ -67,7 +67,7 @@ const NETWORKS: [CgtV2NetworkEntry; 3] = [
     CgtV2NetworkEntry {
         chain_id: CELO_CHAOS_CHAIN_ID,
         params: CgtV2NetworkParams {
-            celo_gas_bridge_l1: TEMPORARY_L1_BRIDGE,
+            celo_gas_bridge_l1: address!("3331b21980d37e1d83055bdfed9a949d213910ec"),
             retry_bundle_hash: None,
             total_supply: CGT_V2_TOTAL_SUPPLY,
             bundle: include_bytes!("../upgrades/cgtv2/chaos.rlp"),
@@ -335,7 +335,7 @@ mod tests {
         }
         assert_eq!(txs.iter().map(|tx| tx.gas_limit).sum::<u64>(), CGT_V2_GROUP_GAS);
         assert!(CgtV2UpgradeGroup::deposits(1337, U256::from(1001)).is_err());
-        for id in [42220, 11142220, 11162320] {
+        for id in [CELO_MAINNET_CHAIN_ID, CELO_SEPOLIA_CHAIN_ID] {
             assert!(CgtV2UpgradeGroup::deposits(id, U256::ZERO).is_err());
             for tx in &txs {
                 assert!(CgtV2UpgradeGroup::validate(id, tx).is_err());
@@ -348,7 +348,7 @@ mod tests {
     }
     #[test]
     fn cgt_v2_network_artifacts_and_mock_gas() {
-        for id in [CELO_MAINNET_CHAIN_ID, CELO_SEPOLIA_CHAIN_ID, CELO_CHAOS_CHAIN_ID] {
+        for id in [CELO_MAINNET_CHAIN_ID, CELO_SEPOLIA_CHAIN_ID] {
             // Exercise the production profile with a mock artifact; checked-in placeholders stay
             // disabled.
             let txs =
