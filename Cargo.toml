@@ -384,6 +384,12 @@ reth-optimism-txpool = { git = "https://github.com/celo-org/optimism", rev = "f0
 # backports when the fork is rebuilt on a reth revision that contains them;
 # v2.10.0 has all but #28598, which is in no release as of v2.11.0.
 #
+# Carry the txpool test `gap_filled_descendant_below_base_fee_is_not_yielded_as_best`
+# (#332) on every rebase, even once the base has the fix. It checks that
+# `best_transactions_with_attributes` does not yield a gap-filled descendant
+# below the base fee, which upstream's test does not. Being test-only, it is
+# easy to drop unnoticed.
+#
 # Do not remove this patch merely because #26614 landed; it is still needed
 # until the capture/seed path is upstream or no longer required by Celo.
 # The patch must cover every reth crate in the graph so the op-reth git deps
