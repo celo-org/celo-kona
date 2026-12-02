@@ -5,9 +5,9 @@
 //!
 //! Adapted from op-reth's `tests/it/derived_attributes.rs` for [`CeloNode`].
 
-use alloy_consensus::{Sealable, SignableTransaction, TxEip1559};
+use alloy_consensus::{Sealable, SignableTransaction, TxEip1559, transaction::SignerRecoverable};
 use alloy_eips::Encodable2718;
-use alloy_primitives::{Address, B256, Bytes, Signature, TxKind};
+use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, uint};
 use alloy_rpc_types_engine::{ForkchoiceState, ForkchoiceUpdated, PayloadAttributes};
 use celo_reth::node::{CeloNode, RollupArgs};
 use jsonrpsee::{
@@ -23,6 +23,10 @@ use reth_tasks::Runtime;
 use std::sync::Arc;
 
 const INVALID_PAYLOAD_ATTRIBUTES: i32 = -38003;
+
+/// The order of the secp256k1 curve.
+const SECP256K1N: U256 =
+    uint!(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141_U256);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_derived_transactions_are_rejected_at_fcu() -> eyre::Result<()> {
@@ -57,6 +61,16 @@ async fn invalid_derived_transactions_are_rejected_at_fcu() -> eyre::Result<()> 
     // Valid after `deposit`, which raises the sender's nonce to 1.
     let valid_transfer = encode(OpTxEnvelope::Eip1559(transfer(1)));
     let nonce_too_high = encode(OpTxEnvelope::Eip1559(transfer(5)));
+    // `valid_transfer` with `s` flipped to `n - s`, which EIP-2 forbids. It recovers to the same
+    // funded sender, so the signature is the only thing wrong with it.
+    let high_s = {
+        let tx = transfer(1);
+        let sig = tx.signature();
+        let high_s = Signature::new(sig.r(), SECP256K1N - sig.s(), !sig.v());
+        tx.strip_signature().into_signed(high_s)
+    };
+    assert_eq!(high_s.recover_signer_unchecked()?, from);
+    let high_s = encode(OpTxEnvelope::Eip1559(high_s));
 
     let mut config = NodeConfig::test().map_chain(chain_spec.clone()).with_unused_ports();
     config.network.discovery.discv5_port = Some(0);
@@ -101,6 +115,7 @@ async fn invalid_derived_transactions_are_rejected_at_fcu() -> eyre::Result<()> 
     for (case, transactions) in [
         ("nonce too high", vec![deposit.clone(), nonce_too_high]),
         ("sender cannot pay", vec![valid_transfer.clone()]),
+        ("high-s signature", vec![deposit.clone(), high_s]),
     ] {
         match fcu(derived(transactions)).await {
             Err(ClientError::Call(err)) => {
