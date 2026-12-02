@@ -391,20 +391,11 @@ describe("viem send tx", () => {
 		await expectTxFail(request, "priority fee");
 	}).timeout(10_000);
 
-	// celo-reth checks a CIP-64 tip in the fee currency (pool.rs, `min_tip_fc`)
-	// before the inner reth validator runs.
-	it("zero tip CIP-64 tx rejected", async function () {
+	// celo-reth checks a CIP-64 tip in the fee currency (pool.rs, `min_tip_fc`).
+	// Where that floors to zero, the inner reth validator still rejects the
+	// native-equivalent tip of 0. Both errors contain "below minimum".
+	it("zero tip CIP-64 tx rejected", async () => {
 		const fc = process.env.FEE_CURRENCY;
-		const rate = await getRate(fc);
-
-		// The minimum tip is 1 wei native converted into the fee currency. If the fee
-		// currency is worth more than CELO that conversion floors to zero, and no tip
-		// can be below zero, so there is nothing to assert.
-		if (rate.toFeeCurrency(1n) === 0n) {
-			this.skip();
-			return;
-		}
-
 		const [maxFeePerGas] = await getGasFees(publicClient, 2n, fc);
 		const request = await walletClient.prepareTransactionRequest({
 			to: "0x00000000000000000000000000000000DeaDBeef",
