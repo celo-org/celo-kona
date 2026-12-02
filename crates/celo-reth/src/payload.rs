@@ -261,11 +261,9 @@ where
             let tx = self.inner.next(ctx)?;
             let fee_currency = tx.fee_currency();
 
-            // Drop transactions the block's base fee prices out. The payload builder unwraps
-            // `effective_tip_per_gas(base_fee)` on every transaction this iterator yields,
-            // before executing it, so a transaction whose fee cap is below the base fee aborts
-            // the payload task and stalls sequencing. The pool is supposed to never offer one;
-            // this guard keeps a pool that does from taking the sequencer down with it.
+            // Drop transactions the block's base fee prices out. The pool is supposed to never
+            // offer one. The payload builder would also skip it (`effective_tip_per_gas` is
+            // `None` → `mark_invalid`), but silently; this guard logs and counts it.
             // `CeloPoolTx` reports native-equivalent fees, so CIP-64 transactions are judged
             // against the base fee in native CELO, the same units the builder compares.
             if tx.effective_tip_per_gas(self.base_fee).is_none() {
