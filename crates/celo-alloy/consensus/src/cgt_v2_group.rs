@@ -68,7 +68,9 @@ const NETWORKS: [CgtV2NetworkEntry; 3] = [
         chain_id: CELO_CHAOS_CHAIN_ID,
         params: CgtV2NetworkParams {
             celo_gas_bridge_l1: address!("3331b21980d37e1d83055bdfed9a949d213910ec"),
-            retry_bundle_hash: None,
+            retry_bundle_hash: Some(b256!(
+                "355057a8ed6be52ee1f79961732cb29a7a72ba5e01bd32a3962a01c21b4de4b1"
+            )),
             total_supply: CGT_V2_TOTAL_SUPPLY,
             bundle: include_bytes!("../upgrades/cgtv2/chaos.rlp"),
         },
@@ -311,6 +313,15 @@ mod tests {
         assert_eq!(
             CgtV2UpgradeGroup::bundle_hash(CGT_V2_FIXTURE_CHAIN_ID).unwrap(),
             b256!("df4b9e639dee5da17fd51c194fb2709f3d5f1b995ec26682cb8d68308eff49f2")
+        );
+    }
+
+    #[test]
+    fn cgt_v2_chaos_retry_uses_initial_bundle_hash() {
+        let params = cgt_v2_params(CELO_CHAOS_CHAIN_ID).unwrap();
+        assert_eq!(
+            params.retry_bundle_hash,
+            Some(CgtV2UpgradeGroup::bundle_hash(CELO_CHAOS_CHAIN_ID).unwrap())
         );
     }
 
