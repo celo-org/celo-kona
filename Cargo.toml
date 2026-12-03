@@ -371,18 +371,23 @@ reth-optimism-txpool = { git = "https://github.com/celo-org/optimism", rev = "f0
 # `eth_estimateGas` / `eth_call` cap a request's gas limit. Celo uses the fee
 # currency balance. Drop this hook once the pinned base provides an equivalent.
 #
-# The fork also carries `cherry-pick -x` backports of four upstream fixes:
+# The fork also carries `cherry-pick -x` backports of six upstream fixes:
 # paradigmxyz/reth#28264 (`TrieNodeIter` only skips the hashed-cursor seek
 # when the walker key equals the seek prefix, so an incremental state root
 # cannot drop a leaf inserted before a deeper stored branch), #28148 (the
 # execution cache keeps the storage of an account destroyed and recreated in
 # one block), #28598 (with fully pruned sender recovery, an empty senders
 # static-file segment does not unwind the node to genesis, which on Celo
-# Mainnet would cross the header-only pre-migration blocks) and #27869 (the
+# Mainnet would cross the header-only pre-migration blocks), #27869 (the
 # txpool ignores EIP-7702 authorizations for other chains, so a replayed
-# foreign authorization cannot make an account look delegated). Drop these
-# backports when the fork is rebuilt on a reth revision that contains them;
-# v2.10.0 has all but #28598, which is in no release as of v2.11.0.
+# foreign authorization cannot make an account look delegated), and #28442
+# with #28858 (empty header and body responses no longer count as bad
+# messages, so a syncing node with few peers cannot ban them all while none
+# has the target yet). Drop these backports when the fork is rebuilt on a
+# reth revision that contains them. v2.10.0 has #28264, #28148 and #27869;
+# #28598, #28442 and #28858 are in no release as of v2.11.0.
+# ethereum-optimism/reth `op-v2.8.1-1` carries all six as cherry-picks, so
+# check a new base for them by PR number, not by ancestry.
 #
 # Carry the txpool test `gap_filled_descendant_below_base_fee_is_not_yielded_as_best`
 # (#332) on every rebase, even once the base has the fix. It checks that
@@ -396,108 +401,108 @@ reth-optimism-txpool = { git = "https://github.com/celo-org/optimism", rev = "f0
 # unify with the fork. On a rev bump, regenerate this list from the reth
 # packages Cargo.lock resolves from this git source.
 # Keep the pinned SHA reachable via the
-# `celo-kona/reth-v2.6-celo-patches-v4` tag in celo-org/reth, and protect
+# `celo-kona/reth-v2.6-celo-patches-v5` tag in celo-org/reth, and protect
 # that tag from updates and deletion — the fork branch is not a durable
 # anchor. The scoped fork-test workflow verifies that the tag still resolves
 # to this exact rev.
 [patch."https://github.com/ethereum-optimism/reth"]
-reth-basic-payload-builder = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-chain-state = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-chainspec = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-cli = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-cli-commands = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-cli-runner = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-cli-util = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-config = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-consensus = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-consensus-common = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-consensus-debug-client = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-db = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-db-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-db-common = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-db-models = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-discv4 = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-discv5 = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-dns-discovery = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-downloaders = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-ecies = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-engine-local = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-engine-primitives = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-engine-tree = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-engine-util = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-era = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-era-downloader = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-era-utils = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-errors = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-eth-wire = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-eth-wire-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-ethereum-consensus = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-ethereum-engine-primitives = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-ethereum-forks = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-ethereum-primitives = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-etl = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-evm = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-evm-ethereum = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-execution-cache = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-execution-errors = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-execution-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-exex = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-exex-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-fs-util = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-invalid-block-hooks = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-ipc = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-libmdbx = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-mdbx-sys = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-metrics = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-net-banlist = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-net-nat = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-network = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-network-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-network-p2p = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-network-peers = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-network-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-nippy-jar = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-builder = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-core = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-ethstats = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-events = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-metrics = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-node-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-payload-builder = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-payload-builder-primitives = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-payload-primitives = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-payload-util = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-payload-validator = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-provider = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-prune = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-prune-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-revm = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-builder = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-convert = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-engine-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-eth-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-eth-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-layer = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-rpc-server-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-stages = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-stages-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-stages-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-static-file = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-static-file-types = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-storage-api = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-storage-errors = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-storage-overlay = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-tasks = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-testing-utils = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-tokio-util = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-tracing = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-tracing-otlp = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-transaction-pool = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-trie = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-trie-common = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-trie-db = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-trie-parallel = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
-reth-trie-sparse = { git = "https://github.com/celo-org/reth", rev = "602da89081907e0a23a3fb964b750a5b0e4368cb" }
+reth-basic-payload-builder = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-chain-state = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-chainspec = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-cli = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-cli-commands = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-cli-runner = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-cli-util = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-config = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-consensus = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-consensus-common = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-consensus-debug-client = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-db = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-db-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-db-common = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-db-models = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-discv4 = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-discv5 = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-dns-discovery = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-downloaders = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-ecies = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-engine-local = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-engine-primitives = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-engine-tree = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-engine-util = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-era = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-era-downloader = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-era-utils = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-errors = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-eth-wire = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-eth-wire-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-ethereum-consensus = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-ethereum-engine-primitives = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-ethereum-forks = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-ethereum-primitives = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-etl = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-evm = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-evm-ethereum = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-execution-cache = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-execution-errors = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-execution-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-exex = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-exex-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-fs-util = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-invalid-block-hooks = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-ipc = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-libmdbx = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-mdbx-sys = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-metrics = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-net-banlist = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-net-nat = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-network = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-network-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-network-p2p = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-network-peers = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-network-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-nippy-jar = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-builder = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-core = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-ethstats = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-events = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-metrics = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-node-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-payload-builder = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-payload-builder-primitives = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-payload-primitives = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-payload-util = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-payload-validator = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-provider = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-prune = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-prune-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-revm = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-builder = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-convert = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-engine-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-eth-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-eth-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-layer = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-rpc-server-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-stages = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-stages-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-stages-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-static-file = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-static-file-types = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-storage-api = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-storage-errors = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-storage-overlay = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-tasks = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-testing-utils = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-tokio-util = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-tracing = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-tracing-otlp = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-transaction-pool = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-trie = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-trie-common = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-trie-db = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-trie-parallel = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
+reth-trie-sparse = { git = "https://github.com/celo-org/reth", rev = "bee0c4a926a732d093c077b8e87e3bb2c208864a" }
