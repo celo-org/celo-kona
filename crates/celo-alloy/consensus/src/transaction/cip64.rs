@@ -412,7 +412,9 @@ mod request_conversion_tests {
 #[cfg(all(test, feature = "k256"))]
 mod tests {
     use super::{SignableTransaction, TxCip64};
-    use alloy_consensus::transaction::{RlpEcdsaDecodableTx, RlpEcdsaEncodableTx};
+    use alloy_consensus::transaction::{
+        RlpEcdsaDecodableTx, RlpEcdsaEncodableTx, SignerRecoverable,
+    };
     use alloy_eips::eip2930::AccessList;
     use alloy_primitives::{Address, B256, Signature, U256, address, b256, hex};
 
@@ -500,7 +502,11 @@ mod tests {
 
         let signed_tx = tx.into_signed(sig);
         assert_eq!(*signed_tx.hash(), hash, "Expected same hash");
-        assert_eq!(signed_tx.recover_signer().unwrap(), signer, "Recovering signer should pass.");
+        assert_eq!(
+            SignerRecoverable::recover_signer(&signed_tx).unwrap(),
+            signer,
+            "Recovering signer should pass."
+        );
     }
 
     #[test]

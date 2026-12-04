@@ -21,7 +21,7 @@
 mod common;
 
 use alloy_celo_evm::blocklist::FeeCurrencyBlocklist;
-use alloy_consensus::{Header, Signed, Transaction, TxEip1559};
+use alloy_consensus::{Header, Signed, Transaction, TxEip1559, transaction::SignerRecoverable};
 use alloy_primitives::{Address, B256, Signature, TxKind, U256, address, hex};
 use celo_alloy_consensus::{CeloPooledTransaction, CeloTxEnvelope, TxCip64};
 use celo_reth::{
@@ -104,7 +104,7 @@ fn test_sender(sig: Signature) -> Address {
         input: Default::default(),
         fee_currency: Some(TEST_FC),
     };
-    Signed::new_unhashed(dummy, sig).recover_signer().unwrap()
+    SignerRecoverable::recover_signer(&Signed::new_unhashed(dummy, sig)).unwrap()
 }
 
 /// Parent at 25 Gwei base fee and 50% utilization, so the next block is also 25 Gwei.
@@ -731,7 +731,7 @@ fn cgt_v2_witness_stops_at_user_transactions_on_either_side_of_signal() {
         ..Default::default()
     }
     .into_signed(Signature::test_signature());
-    let sender = signed.recover_signer().unwrap();
+    let sender = SignerRecoverable::recover_signer(&signed).unwrap();
     let user = CeloTxEnvelope::Legacy(signed);
     let info: CeloTxEnvelope = op_alloy_consensus::TxDeposit {
         from: CGT_V2_DEPOSITOR,

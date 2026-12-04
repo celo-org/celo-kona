@@ -201,6 +201,7 @@ impl NetworkTransactionBuilder<Celo> for CeloTransactionRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy_consensus::transaction::SignerRecoverable;
     use alloy_primitives::{Address, B256, U256, address};
 
     fn sample_fc() -> Address {
@@ -505,6 +506,6 @@ mod tests {
             panic!("expected CIP-64 envelope");
         };
         assert_eq!(signed.tx().fee_currency, Some(sample_fc()));
-        assert_eq!(signed.recover_signer().expect("valid signature"), sender);
+        assert_eq!(SignerRecoverable::recover_signer(signed).expect("valid signature"), sender);
     }
 }

@@ -45,7 +45,7 @@ async fn invalid_derived_transactions_are_rejected_at_fcu() -> eyre::Result<()> 
         }
         .into_signed(Signature::test_signature())
     };
-    let from = transfer(1).recover_signer()?;
+    let from = SignerRecoverable::recover_signer(&transfer(1))?;
     let encode = |tx: OpTxEnvelope| -> Bytes { tx.encoded_2718().into() };
     let deposit = encode(OpTxEnvelope::Deposit(
         TxDeposit {
