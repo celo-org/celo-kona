@@ -599,6 +599,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cgt_v2_chaos_uses_deployed_bridge_and_bundle() {
+        use alloy_primitives::{address, b256, keccak256};
+        use celo_alloy_consensus::cgt_v2_group::{
+            CELO_CHAOS_CHAIN_ID, CGT_V2_STATIC_STEPS, CGT_V2_STEPS,
+        };
+        use kona_derive::test_utils::TestAttributesBuilder;
+
+        let (mut cfg, mut provider, parent, epoch) = setup();
+        let config = Arc::make_mut(&mut cfg);
+        config.l2_chain_id = CELO_CHAOS_CHAIN_ID.into();
+        config.deposit_contract_address = address!("101f7d8038beb55d92919e9f944feb0faf211a9b");
+        let portal = cfg.deposit_contract_address;
+        let bridge = address!("3331b21980d37e1d83055bdfed9a949d213910ec");
+        let supply = U256::from(1_000_000_000_000_000_000_000_000_000_u128);
+
+        let foreign_bridge = address!("00000000000000000000000000000000c6700001");
+        provider.receipts[0].1 = vec![receipt(foreign_bridge, portal, supply)];
+        let mut detector = CgtV2Origin::new(cfg.clone(), provider.clone());
+        assert_eq!(detector.amount(parent, epoch).await.unwrap(), None);
+
+        for (reserve, funding_hash) in [
+            (0_u128, b256!("28415269291e3ea5651f5c109bc098143a23e376fa8a0d041f8b024a5ef2e64b")),
+            (
+                10_000_000_000_000_000_000,
+                b256!("e2eaf0fbd829d6addbe91f83543fd9bdedf7a6640e31a3cea02a5d6e8c764adf"),
+            ),
+        ] {
+            provider.receipts[0].1 = vec![receipt(bridge, portal, supply - U256::from(reserve))];
+            let inner = TestAttributesBuilder {
+                attributes: vec![Ok(OpPayloadAttributes {
+                    transactions: Some(Vec::new()),
+                    gas_limit: Some(30_000_000),
+                    ..Default::default()
+                })],
+            };
+            let mut builder = CgtV2AttributesBuilder::new(cfg.clone(), inner, provider.clone());
+            let attributes = builder.prepare_payload_attributes(parent, epoch).await.unwrap();
+            assert_eq!(attributes.gas_limit, Some(77_100_000));
+            let txs = attributes.transactions.unwrap();
+            assert_eq!(txs.len(), CGT_V2_STEPS);
+            let mut static_rlp = Vec::new();
+            alloy_rlp::encode_list::<_, Bytes>(&txs[..CGT_V2_STATIC_STEPS], &mut static_rlp);
+            assert_eq!(
+                keccak256(static_rlp),
+                b256!("355057a8ed6be52ee1f79961732cb29a7a72ba5e01bd32a3962a01c21b4de4b1"),
+            );
+            assert_eq!(keccak256(&txs[CGT_V2_STATIC_STEPS]), funding_hash);
+        }
+    }
+
+    #[tokio::test]
     async fn cgt_v2_attributes_append_exact_group_and_restore_next_epoch() {
         use kona_derive::test_utils::TestAttributesBuilder;
         let (cfg, provider, parent, epoch) = setup();
