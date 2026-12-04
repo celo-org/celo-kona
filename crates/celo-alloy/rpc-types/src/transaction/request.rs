@@ -331,7 +331,10 @@ fn from_signed<T>(value: Signed<T, Signature>) -> CeloTransactionRequest
 where
     T: SignableTransaction<Signature> + Into<TransactionRequest>,
 {
+    // Same lenient recovery as alloy's `From<Signed<T>> for TransactionRequest`. The result only
+    // fills `from` on an unsigned request, so it never decides whether a transaction is valid.
     #[cfg(feature = "k256")]
+    #[allow(clippy::disallowed_methods)]
     let from = value.recover_signer().ok();
     #[cfg(not(feature = "k256"))]
     let from = None;

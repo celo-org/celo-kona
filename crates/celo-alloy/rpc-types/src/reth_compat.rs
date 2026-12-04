@@ -169,6 +169,7 @@ impl reth_rpc_traits::SignableTxRequest<CeloTxEnvelope> for crate::CeloTransacti
 #[cfg(test)]
 mod request_tests {
     use crate::CeloTransactionRequest;
+    use alloy_consensus::transaction::SignerRecoverable;
     use alloy_primitives::{Address, U256};
     use celo_alloy_consensus::CeloTxEnvelope;
     use op_alloy_rpc_types::OpTransactionRequest;
@@ -309,7 +310,7 @@ mod request_tests {
         assert_eq!(Some(&tx.access_list), expected.access_list.as_ref());
         assert_eq!(Some(tx.input.clone()), expected.input.into_input());
         assert_eq!(tx.fee_currency, Some(fc));
-        assert_eq!(signed.recover_signer().expect("valid signature"), sender);
+        assert_eq!(SignerRecoverable::recover_signer(signed).expect("valid signature"), sender);
     }
 
     #[tokio::test]
@@ -329,7 +330,7 @@ mod request_tests {
             panic!("expected EIP-1559 envelope, got {envelope:?}");
         };
         assert_eq!(signed.tx().nonce, 5);
-        assert_eq!(signed.recover_signer().expect("valid signature"), sender);
+        assert_eq!(SignerRecoverable::recover_signer(signed).expect("valid signature"), sender);
     }
 
     /// Simulation, signing and the client's builder each construct the CIP-64 tx on their

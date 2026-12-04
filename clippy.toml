@@ -8,4 +8,9 @@ disallowed-methods = [
     { path = "op_alloy_rpc_types_engine::OpPayloadAttributes::decoded_transactions_with_encoded", reason = "decodes OpTxEnvelope, which rejects CIP-64 (0x7b); use CeloPayloadAttributesExt::celo_decoded_transactions_with_encoded" },
     { path = "op_alloy_rpc_types_engine::OpPayloadAttributes::recovered_transactions", reason = "decodes OpTxEnvelope, which rejects CIP-64 (0x7b); use CeloPayloadAttributesExt::celo_recovered_transactions" },
     { path = "op_alloy_rpc_types_engine::OpPayloadAttributes::recovered_transactions_with_encoded", reason = "decodes OpTxEnvelope, which rejects CIP-64 (0x7b); use CeloPayloadAttributesExt::celo_recovered_transactions_with_encoded" },
+    # These inherent methods accept high-s signatures, which EIP-2 forbids and the node rejects.
+    # Calling them on a consensus path lets the proof program and the node disagree on validity.
+    { path = "alloy_consensus::Signed::recover_signer", reason = "accepts high-s signatures (EIP-2); call SignerRecoverable::recover_signer" },
+    { path = "alloy_consensus::Signed::try_into_recovered", reason = "accepts high-s signatures (EIP-2); call SignerRecoverable::try_into_recovered" },
+    { path = "alloy_consensus::Signed::try_to_recovered_ref", reason = "accepts high-s signatures (EIP-2); call SignerRecoverable::try_to_recovered_ref" },
 ]
