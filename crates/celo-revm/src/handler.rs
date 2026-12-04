@@ -742,6 +742,7 @@ where
         let is_deposit = ctx.tx().tx_type() == DEPOSIT_TRANSACTION_TYPE;
         let fees_in_celo = ctx.tx().is_fee_in_celo();
         let is_balance_check_disabled = ctx.cfg().is_balance_check_disabled();
+        let is_fee_charge_disabled = ctx.cfg().is_fee_charge_disabled();
         let is_eip3607_disabled = ctx.cfg().is_eip3607_disabled();
         let is_nonce_check_disabled = ctx.cfg().is_nonce_check_disabled();
 
@@ -765,61 +766,66 @@ where
             )?;
         }
 
-        let max_balance_spending = tx.max_balance_spending()?.saturating_add(additional_cost);
-
         // If the transaction is a deposit with a `mint` value, add the mint value
         // in wei to the caller's balance. This should be persisted to the database
         // prior to the rest of execution.
         let mut new_balance = caller_account.balance().saturating_add(U256::from(mint));
 
-        if fees_in_celo {
-            // Check if account has enough balance for `gas_limit * max_fee`` and value transfer.
-            // Transfer will be done inside `*_inner` functions.
-            if !is_deposit && max_balance_spending > new_balance && !is_balance_check_disabled {
-                // skip max balance check for deposit transactions.
-                // this check for deposit was skipped previously in `validate_tx_against_state` function
-                return Err(InvalidTransaction::LackOfFundForMaxFee {
-                    fee: Box::new(max_balance_spending),
-                    balance: Box::new(new_balance),
-                }
-                .into());
-            }
+        // With fee charging disabled (`eth_call` and similar simulations), skip the balance and
+        // value checks and the fee deduction, as revm's `calculate_caller_fee` does. Deposits
+        // ignore the flag, as in op-revm.
+        if !is_fee_charge_disabled || is_deposit {
+            let max_balance_spending = tx.max_balance_spending()?.saturating_add(additional_cost);
 
-            let effective_balance_spending =
-                tx.effective_balance_spending(basefee, blob_price).expect(
-                    "effective balance is always smaller than max balance so it can't overflow",
+            if fees_in_celo {
+                // Check if account has enough balance for `gas_limit * max_fee`` and value transfer.
+                // Transfer will be done inside `*_inner` functions.
+                if !is_deposit && max_balance_spending > new_balance && !is_balance_check_disabled {
+                    // skip max balance check for deposit transactions.
+                    // this check for deposit was skipped previously in `validate_tx_against_state` function
+                    return Err(InvalidTransaction::LackOfFundForMaxFee {
+                        fee: Box::new(max_balance_spending),
+                        balance: Box::new(new_balance),
+                    }
+                    .into());
+                }
+
+                let effective_balance_spending =
+                    tx.effective_balance_spending(basefee, blob_price).expect(
+                        "effective balance is always smaller than max balance so it can't overflow",
+                    );
+
+                // subtracting max balance spending with value that is going to be deducted later in the call.
+                let gas_balance_spending = effective_balance_spending - tx.value();
+
+                // If the transaction is not a deposit transaction, subtract the L1 data fee from the
+                // caller's balance directly after minting the requested amount of ETH.
+                // Additionally deduct the operator fee from the caller's account.
+                //
+                // In case of deposit additional cost will be zero.
+                let op_gas_balance_spending = gas_balance_spending.saturating_add(additional_cost);
+
+                new_balance = new_balance.saturating_sub(op_gas_balance_spending);
+            } else {
+                // Check CELO balance for value transfer (value is always in CELO)
+                assert!(
+                    !is_deposit,
+                    "gas for deposit txs can't be paid in erc20 tokens"
                 );
-
-            // subtracting max balance spending with value that is going to be deducted later in the call.
-            let gas_balance_spending = effective_balance_spending - tx.value();
-
-            // If the transaction is not a deposit transaction, subtract the L1 data fee from the
-            // caller's balance directly after minting the requested amount of ETH.
-            // Additionally deduct the operator fee from the caller's account.
-            //
-            // In case of deposit additional cost will be zero.
-            let op_gas_balance_spending = gas_balance_spending.saturating_add(additional_cost);
-
-            new_balance = new_balance.saturating_sub(op_gas_balance_spending);
-        } else {
-            // Check CELO balance for value transfer (value is always in CELO)
-            assert!(
-                !is_deposit,
-                "gas for deposit txs can't be paid in erc20 tokens"
-            );
-            if tx.value() > new_balance && !is_balance_check_disabled {
-                return Err(InvalidTransaction::LackOfFundForMaxFee {
-                    fee: Box::new(tx.value()),
-                    balance: Box::new(new_balance),
+                if tx.value() > new_balance && !is_balance_check_disabled {
+                    return Err(InvalidTransaction::LackOfFundForMaxFee {
+                        fee: Box::new(tx.value()),
+                        balance: Box::new(new_balance),
+                    }
+                    .into());
                 }
-                .into());
             }
-        }
 
-        if is_balance_check_disabled {
-            // Make sure the caller's balance is at least the value of the transaction.
-            // this is not consensus critical, and it is used in testing.
-            new_balance = new_balance.max(tx.value());
+            if is_balance_check_disabled {
+                // Make sure the caller's balance is at least the value of the transaction.
+                // this is not consensus critical, and it is used in testing.
+                new_balance = new_balance.max(tx.value());
+            }
         }
 
         // make changes to the account
@@ -1838,6 +1844,81 @@ mod tests {
                 .into(),
             ))
         );
+    }
+
+    /// With fee charging disabled (`eth_call`), a native-fee tx neither checks nor deducts the
+    /// gas fee, matching revm's `calculate_caller_fee`.
+    #[cfg(feature = "optional_fee_charge")]
+    #[rstest]
+    #[case::unfunded(0)]
+    #[case::funded(1_000_000_000)]
+    fn test_native_fee_charge_disabled(#[case] balance: u64) {
+        let caller = Address::ZERO;
+        let mut db = InMemoryDB::default();
+        db.insert_account_info(
+            caller,
+            AccountInfo {
+                balance: U256::from(balance),
+                ..Default::default()
+            },
+        );
+
+        let ctx = Context::celo()
+            .with_db(db)
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = OpSpecId::ISTHMUS;
+                cfg.disable_fee_charge = true;
+            })
+            .modify_tx_chained(|tx| {
+                tx.op_tx.base.tx_type = TransactionType::Eip1559 as u8;
+                tx.op_tx.base.gas_limit = 100_000;
+                tx.op_tx.base.gas_price = 1_000;
+                tx.op_tx.base.gas_priority_fee = Some(1);
+                tx.op_tx.enveloped_tx = Some(bytes!("FACADE"));
+            });
+
+        let mut evm = ctx.build_celo();
+        let handler =
+            CeloHandler::<_, EVMError<_, OpTransactionError>, EthFrame<EthInterpreter>>::new();
+
+        handler
+            .validate_against_state_and_deduct_caller(&mut evm, &mut Default::default())
+            .unwrap();
+
+        let account = evm.ctx().journal_mut().load_account(caller).unwrap();
+        assert_eq!(account.data.info.balance, U256::from(balance));
+    }
+
+    /// Deposits ignore the fee-charge flag, as in op-revm: the disabled-balance-check floor
+    /// still lifts the caller's balance to the deposit's value.
+    #[cfg(all(feature = "optional_fee_charge", feature = "optional_balance_check"))]
+    #[test]
+    fn test_deposit_ignores_fee_charge_disabled() {
+        let caller = Address::ZERO;
+        let ctx = Context::celo()
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = OpSpecId::REGOLITH;
+                cfg.disable_fee_charge = true;
+                cfg.disable_balance_check = true;
+            })
+            .modify_tx_chained(|celo_tx| {
+                let tx = &mut celo_tx.op_tx;
+                tx.base.tx_type = DEPOSIT_TRANSACTION_TYPE;
+                tx.base.caller = caller;
+                tx.base.value = U256::from(500);
+                tx.deposit.source_hash = B256::ZERO;
+            });
+
+        let mut evm = ctx.build_celo();
+        let handler =
+            CeloHandler::<_, EVMError<_, OpTransactionError>, EthFrame<EthInterpreter>>::new();
+
+        handler
+            .validate_against_state_and_deduct_caller(&mut evm, &mut Default::default())
+            .unwrap();
+
+        let account = evm.ctx().journal_mut().load_account(caller).unwrap();
+        assert_eq!(account.data.info.balance, U256::from(500));
     }
 
     #[test]
