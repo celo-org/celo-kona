@@ -1150,7 +1150,7 @@ where
         let mut additional_cost = U256::ZERO;
 
         // The L1-cost fee is only computed for Optimism non-deposit transactions.
-        if !is_deposit && !ctx.cfg().is_fee_charge_disabled() {
+        if !is_deposit {
             // L1 block info is stored in the context for later use.
             // and it will be reloaded from the database if it is not for the current block.
             if ctx.chain().l2_block != Some(block_number) {
@@ -1159,7 +1159,7 @@ where
 
             // For CIP-64 txs, L1+operator costs are handled in the fee currency debit/credit,
             // so we only compute additional_cost for native CELO transactions.
-            if fees_in_celo {
+            if fees_in_celo && !ctx.cfg().is_fee_charge_disabled() {
                 // account for additional cost of l1 fee and operator fee
                 let enveloped_tx = ctx
                     .tx()
@@ -1271,7 +1271,10 @@ where
         }
 
         let context = evm.ctx();
-        if context.tx().tx_type() != DEPOSIT_TRANSACTION_TYPE && fees_in_celo {
+        if context.tx().tx_type() != DEPOSIT_TRANSACTION_TYPE
+            && fees_in_celo
+            && !context.cfg().is_fee_charge_disabled()
+        {
             let caller = context.tx().caller();
             let spec = *context.cfg().spec();
             let operator_fee_refund = context.chain().operator_fee_refund(exec_result.gas(), spec);
@@ -1919,6 +1922,85 @@ mod tests {
 
         let account = evm.ctx().journal_mut().load_account(caller).unwrap();
         assert_eq!(account.data.info.balance, U256::from(500));
+    }
+
+    /// The L1 block info is loaded even with fee charging disabled, as in op-revm, so later
+    /// stages see the real L1 and operator fee parameters.
+    #[cfg(feature = "optional_fee_charge")]
+    #[test]
+    fn test_l1_block_info_fetched_when_fee_charge_disabled() {
+        let ctx = Context::celo()
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = OpSpecId::ISTHMUS;
+                cfg.disable_fee_charge = true;
+            })
+            .modify_tx_chained(|tx| {
+                tx.op_tx.base.tx_type = TransactionType::Eip1559 as u8;
+                tx.op_tx.enveloped_tx = Some(bytes!("FACADE"));
+            })
+            .modify_block_chained(|block| block.number = U256::from(7));
+
+        let mut evm = ctx.build_celo();
+        let handler =
+            CeloHandler::<_, EVMError<_, OpTransactionError>, EthFrame<EthInterpreter>>::new();
+
+        handler
+            .validate_against_state_and_deduct_caller(&mut evm, &mut Default::default())
+            .unwrap();
+
+        assert_eq!(evm.ctx().chain().l2_block, Some(U256::from(7)));
+    }
+
+    /// With fee charging disabled, the caller paid no operator fee, so none is refunded.
+    #[cfg(feature = "optional_fee_charge")]
+    #[test]
+    fn test_operator_fee_refund_fee_charge_disabled() {
+        const SENDER: Address = Address::ZERO;
+        const OP_FEE_MOCK_PARAM: u128 = 0xFFFF;
+
+        let ctx = Context::celo()
+            .modify_tx_chained(|celo_tx| {
+                let tx = &mut celo_tx.op_tx;
+                tx.base.tx_type = TransactionType::Eip1559 as u8;
+                tx.base.gas_price = 0xFF;
+                tx.base.gas_priority_fee = None;
+                tx.base.caller = SENDER;
+            })
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = OpSpecId::ISTHMUS;
+                cfg.disable_fee_charge = true;
+            });
+
+        let mut evm = ctx.build_celo();
+        let handler =
+            CeloHandler::<_, EVMError<_, OpTransactionError>, EthFrame<EthInterpreter>>::new();
+
+        evm.ctx().chain.operator_fee_scalar = Some(U256::from(OP_FEE_MOCK_PARAM));
+        evm.ctx().chain.operator_fee_constant = Some(U256::from(OP_FEE_MOCK_PARAM));
+
+        let mut gas = Gas::new(100);
+        gas.set_spent(10);
+        assert!(
+            evm.ctx()
+                .chain()
+                .operator_fee_refund(&gas, OpSpecId::ISTHMUS)
+                > U256::ZERO
+        );
+        let mut exec_result = FrameResult::Call(CallOutcome::new(
+            InterpreterResult {
+                result: InstructionResult::Return,
+                output: Default::default(),
+                gas,
+            },
+            0..0,
+        ));
+
+        handler
+            .reimburse_caller(&mut evm, &mut exec_result)
+            .unwrap();
+
+        let account = evm.ctx().journal_mut().load_account(SENDER).unwrap();
+        assert_eq!(account.data.info.balance, U256::ZERO);
     }
 
     #[test]
