@@ -2093,7 +2093,7 @@ dependencies = [
 [[package]]
 name = "canoe-bindings"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-sol-types",
  "serde",
@@ -2102,7 +2102,7 @@ dependencies = [
 [[package]]
 name = "canoe-verifier"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-primitives",
  "eigenda-cert",
@@ -2114,7 +2114,7 @@ dependencies = [
 [[package]]
 name = "canoe-verifier-address-fetcher"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-primitives",
  "eigenda-cert",
@@ -3550,7 +3550,7 @@ dependencies = [
 [[package]]
 name = "eigenda-cert"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -4526,7 +4526,7 @@ dependencies = [
 [[package]]
 name = "hokulea-client"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-consensus",
  "alloy-evm",
@@ -4548,7 +4548,7 @@ dependencies = [
 [[package]]
 name = "hokulea-client-bin"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-evm",
  "alloy-op-evm",
@@ -4569,7 +4569,7 @@ dependencies = [
 [[package]]
 name = "hokulea-eigenda"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -4585,7 +4585,7 @@ dependencies = [
 [[package]]
 name = "hokulea-host-bin"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-op-evm",
  "alloy-primitives",
@@ -4613,7 +4613,7 @@ dependencies = [
 [[package]]
 name = "hokulea-proof"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -4632,7 +4632,7 @@ dependencies = [
 [[package]]
 name = "hokulea-sp1-bn-verifier"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?rev=848eb92ee979224e9194138a8a7a4d53484474a6#848eb92ee979224e9194138a8a7a4d53484474a6"
+source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
 dependencies = [
  "alloy-primitives",
  "eigenda-cert",

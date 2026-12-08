@@ -211,23 +211,18 @@ reth-optimism-storage = { git = "https://github.com/ethereum-optimism/optimism",
 reth-optimism-trie = { git = "https://github.com/ethereum-optimism/optimism", tag = "kona-client/v1.9.0" }
 reth-optimism-txpool = { git = "https://github.com/ethereum-optimism/optimism", tag = "kona-client/v1.9.0" }
 
-# Hokulea (Layr-Labs upstream, no Celo patches).
+# Hokulea (Layr-Labs upstream).
 #
-# Pinned to the head of Layr-Labs/hokulea#342 (SP1 6.10.0), which moves Hokulea
-# to kona-client/v1.9.0 and the reth 2.6 / revm 43 / alloy-evm 0.39 execution
-# stack, the same commit op-succinct pins. The PR is unmerged and untagged, so
-# the `celo-kona/hokulea-kona-1.9-v1` tag in celo-org/hokulea, in the same fork
-# network, keeps the rev reachable. Keep the Layr-Labs URL: op-succinct uses it,
-# and another git source would resolve Hokulea twice. Switch to the release tag
-# once published. Keep the optional canoe-verifier `chain-spec` feature disabled
-# to exclude its older stack.
+# This release targets kona-client/v1.9.0 and SP1 6.10.0. Match the URL and tag
+# in op-succinct so Cargo resolves one copy of Hokulea. Keep the optional
+# canoe-verifier `chain-spec` feature disabled to exclude its older stack.
 #
 # hokulea-proof's KZG batch-verifier backend is selected via feature:
 # `sp1-bn` swaps the arkworks verifier for one built on the sp1 `bn` precompile,
 # cutting KZG batch verification ~74% on the zkVM proving path.
-hokulea-eigenda = { git = "https://github.com/Layr-Labs/hokulea", rev = "848eb92ee979224e9194138a8a7a4d53484474a6", default-features = false }
-hokulea-proof = { git = "https://github.com/Layr-Labs/hokulea", rev = "848eb92ee979224e9194138a8a7a4d53484474a6", default-features = false, features = ["sp1-bn"] }
-hokulea-host-bin = { git = "https://github.com/Layr-Labs/hokulea", rev = "848eb92ee979224e9194138a8a7a4d53484474a6", default-features = false }
+hokulea-eigenda = { git = "https://github.com/Layr-Labs/hokulea", tag = "hokulea-client/v1.5.0", default-features = false }
+hokulea-proof = { git = "https://github.com/Layr-Labs/hokulea", tag = "hokulea-client/v1.5.0", default-features = false, features = ["sp1-bn"] }
+hokulea-host-bin = { git = "https://github.com/Layr-Labs/hokulea", tag = "hokulea-client/v1.5.0", default-features = false }
 
 # General
 url = { version = "2.5.8", default-features = false }
