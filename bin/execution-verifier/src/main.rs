@@ -505,6 +505,9 @@ async fn verify_block(
         );
     }
     metrics.lock().block_verification_completed(verified, start.elapsed());
+    // Track mismatched blocks too: holding the watermark at a permanent mismatch would stop it and
+    // the gauge for good. A fixed-range rerun therefore skips them; the warning above and the
+    // `failed` metric report them.
     tracker.lock().add_verified_block(block_number);
     anyhow::ensure!(
         verified,
