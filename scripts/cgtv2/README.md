@@ -12,7 +12,7 @@ Initializer resets and StorageSetter are omitted. The controller and bridge prox
 
 ## Register a production bundle
 
-Rust selects `crates/celo-alloy/consensus/upgrades/cgtv2/{mainnet,sepolia,chaos}.rlp`. Go selects `op-node/rollup/derive/upgrades/cgtv2/{mainnet,sepolia,chaos}.json`. Each network has its own compiled path. The checked-in production files are empty placeholders and return an unconfigured-bundle error; production never falls back to chain 1337's fixture.
+Rust selects `crates/celo-alloy/consensus/upgrades/cgtv2/{mainnet,sepolia,chaos}.rlp`. Go selects `op-node/rollup/derive/upgrades/cgtv2/{mainnet,sepolia,chaos}.json`. Both clients have a populated Chaos bundle. Kona's Mainnet and Sepolia files are empty placeholders that return an unconfigured-bundle error. Chain 1337 uses a separate fixture.
 
 After generating and reviewing a network NUT JSON with the contracts team's production generator, install both client artifacts from that same input:
 
@@ -27,6 +27,15 @@ Use `sepolia` or `chaos` for the other supported profiles. The command requires 
 
 The frozen RLP list contains the same ordinary EIP-2718 deposit bytes as the existing per-transaction fixture files. Reserve funding stays dynamic. Both clients compute the one-time gas allowance from the selected static deposits plus the 100,000 funding gas, and subtract that same allowance when recovering SystemConfig from the activation parent.
 
-Replacing the network artifacts requires no selector or gas-constant code change while the agreed 17-step protocol/intents stay unchanged. The fixed L1 bridge address in each network parameter table still needs its final deployed address. Review the contracts generator's captured settings/snapshot and artifact provenance before importing; importing a file does not establish production readiness.
+Replacing the network artifacts requires no selector or gas-constant code change while the agreed 17-step protocol/intents stay unchanged. Set the fixed L1 bridge address in both network parameter tables to the deployed bridge proxy. Review the contracts generator's captured settings, snapshot and artifact provenance before importing. Verify production readiness using the final artifacts.
+
+To retry with the same bundle, as on Chaos, use the Keccak-256 hash of the generated RLP bytes. For Mainnet, run this after importing the final bundle.
+
+```bash
+bundle_rlp=crates/celo-alloy/consensus/upgrades/cgtv2/mainnet.rlp
+cast keccak "0x$(xxd -p "$bundle_rlp" | tr -d '\n')"
+```
+
+Set `retry_bundle_hash` in Kona's `crates/celo-alloy/consensus/src/cgt_v2_group.rs` and `retryBundleHash` in op-node's `op-node/rollup/derive/cgt_v2_upgrade_transactions.go` to this same hash. Deploy both clients with the matching hash before emitting `CgtV2RetryRequested` with it. Leaving the hash unset disables retries on that client.
 
 Run importer tests with `python3 -m unittest discover -s scripts/cgtv2 -p 'test_import_bundle.py' -v`. The fixture parity check also binds the compiled fixture RLP list to the individually hashed transaction files.
