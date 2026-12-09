@@ -29,7 +29,7 @@ use reth_trie_common::{
     updates::TrieUpdates,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -48,6 +48,10 @@ struct AttemptContext {
 
 thread_local! {
     static ATTEMPT_CONTEXT: RefCell<Option<AttemptContext>> = const { RefCell::new(None) };
+    /// Gas used by every transaction a [`PayloadMetricsBlockBuilder`] has committed on this
+    /// thread. Stands in for op-reth's `PayloadTransactionsWithCommitHook::on_commit`, which
+    /// `OpBuilder::build` does not forward to custom pool iterators.
+    static COMMITTED_GAS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Incumbent-payload flag of the attempt running on this thread, if any.
@@ -66,6 +70,15 @@ pub(crate) fn failure_policies_enabled() -> bool {
     ATTEMPT_CONTEXT.with_borrow(|context| {
         context.as_ref().is_some_and(|context| context.failure_policies_enabled)
     })
+}
+
+/// Gas used by the transactions committed so far on this thread.
+pub(crate) fn committed_gas() -> u64 {
+    COMMITTED_GAS.get()
+}
+
+pub(crate) fn record_committed_gas(gas_used: u64) {
+    COMMITTED_GAS.set(COMMITTED_GAS.get() + gas_used);
 }
 
 fn with_attempt_context<T>(
@@ -298,6 +311,9 @@ const CONSUMED: &str = "block builder already consumed";
 
 /// Adds Celo payload metrics around the block builder used by the sequencing path.
 ///
+/// Also counts committed gas, which the fee-currency filter charges to currencies. Without this
+/// wrapper, fee currencies are charged nothing and their block space limits do not add up.
+///
 /// Transaction execution samples are accumulated in memory and emitted once per builder
 /// instance on drop, so an attempt that aborts before `finish` is still measured. Finalization
 /// is measured around the inner `finish`, and the supplied [`StateProvider`] is wrapped so the
@@ -391,7 +407,8 @@ impl<B: BlockBuilder> BlockBuilder for PayloadMetricsBlockBuilder<B> {
 
     // Only this method is instrumented: `execute_transaction` and
     // `execute_transaction_with_result_closure` are left to their trait defaults, which route
-    // back through here. Delegating them to the inner builder instead would bypass the timer.
+    // back through here. Delegating them to the inner builder instead would bypass the timer
+    // and the committed gas.
     fn execute_transaction_with_commit_condition(
         &mut self,
         tx: impl ExecutorTx<Self::Executor>,
@@ -400,6 +417,10 @@ impl<B: BlockBuilder> BlockBuilder for PayloadMetricsBlockBuilder<B> {
         let started = Instant::now();
         let result = self.inner_mut().execute_transaction_with_commit_condition(tx, f);
         self.record_execution(started.elapsed());
+        // The fee-currency filter settles its block space charges from this.
+        if let Ok(Some(gas)) = &result {
+            record_committed_gas(gas.tx_gas_used());
+        }
         result
     }
 

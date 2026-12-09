@@ -166,10 +166,21 @@ fn test_attempt_config(no_tx_pool: Option<bool>) -> PayloadConfig<OpPayloadAttrs
 /// CIP-64 tx with FC `max_fee` = 10 Gwei: well below the native 25 Gwei base fee, but above the
 /// FC base fee of 25 Gwei * 1/10 = 2.5 Gwei, so fee-currency validation passes.
 fn test_cip64_pool_tx(sender: Address, sig: Signature) -> CeloPoolTx {
+    // Gas limit generous to cover 50k FC intrinsic + execution.
+    test_cip64_pool_tx_with(sender, sig, 0, 200_000)
+}
+
+/// [`test_cip64_pool_tx`] with the given nonce and gas limit.
+fn test_cip64_pool_tx_with(
+    sender: Address,
+    sig: Signature,
+    nonce: u64,
+    gas_limit: u64,
+) -> CeloPoolTx {
     let cip64 = TxCip64 {
         chain_id: 42220,
-        nonce: 0,
-        gas_limit: 200_000, // generous to cover 50k FC intrinsic + execution
+        nonce,
+        gas_limit,
         max_fee_per_gas: 10_000_000_000,
         max_priority_fee_per_gas: 1_000_000_000,
         to: TxKind::Call(Address::ZERO),
@@ -533,6 +544,67 @@ fn payload_filter_drops_an_underpriced_tx_before_the_builder_unwraps_its_tip() {
         info.total_fees,
         U256::from(EXPECTED_TIP_PER_GAS) * U256::from(info.cumulative_gas_used),
     );
+}
+
+/// A currency's block space is charged by gas used, so a cheap transaction with a huge gas limit
+/// cannot use it up. Drives the real builder, whose block-builder wrapper counts the gas used.
+#[test]
+fn fee_currency_block_space_is_charged_by_gas_used() {
+    // Default limit: half of the 30M block.
+    const CAP: u64 = 15_000_000;
+
+    let sig = Signature::test_signature();
+    let sender = test_sender(sig);
+    let inner_db = make_celo_test_db(sender, U256::from(1_000_000_000_000_000_000u128));
+    let mut state = State::builder().with_database(inner_db).with_bundle_update().build();
+
+    let chain_spec = test_chain_spec();
+    let ctx: OpPayloadBuilderCtx<_, OpChainSpec, _> = OpPayloadBuilderCtx {
+        evm_config: CeloEvmConfig::celo(chain_spec.clone()),
+        builder_config: OpBuilderConfig::default(),
+        chain_spec,
+        config: test_payload_config(),
+        cancel: Default::default(),
+        best_payload: None,
+    };
+    let mut builder = ctx.block_builder(&mut state).expect("block_builder");
+    builder.apply_pre_execution_changes().expect("pre-execution");
+    let attr = ctx.best_transaction_attributes(builder.evm_mut().block());
+
+    let invalid = Arc::new(Mutex::new(Vec::new()));
+    let tx = |nonce, gas_limit| test_cip64_pool_tx_with(sender, sig, nonce, gas_limit);
+    let best_txs =
+        CeloPayloadTransactions::new(FeeCurrencyLimits::default(), FeeCurrencyBlocklist::default())
+            .filter_pool_transactions(
+                QueuedTxs {
+                    txs: vec![
+                        tx(0, CAP),
+                        // Nonce too low: the builder skips it without `mark_invalid`.
+                        tx(0, CAP - 100_000),
+                        // Fits only if the first tx's 71k gas was charged exactly once.
+                        tx(1, CAP - 100_000),
+                        // Admission still goes by gas limit, and some space is used.
+                        tx(2, CAP),
+                    ],
+                    invalid: invalid.clone(),
+                },
+                30_000_000,
+                attr,
+            );
+
+    let mut info = ExecutionInfo::new();
+    let mut committed = Vec::new();
+    ctx.execute_best_transactions(
+        &mut info,
+        &mut builder,
+        RethPayloadTransactions(best_txs),
+        None,
+        Some(&mut committed),
+    )
+    .expect("execute_best_transactions");
+
+    assert_eq!(committed.iter().map(|tx| tx.nonce()).collect::<Vec<_>>(), vec![0, 1]);
+    assert_eq!(*invalid.lock().unwrap(), vec![(sender, 2)]);
 }
 
 /// A `PayloadBuilder` whose `try_build` runs the given closure. Wrapping it in
