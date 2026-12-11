@@ -17,6 +17,9 @@ use serde_json::value::RawValue;
 /// Wraps [`OpTransactionRequest`] and adds the Celo CIP-64 `feeCurrency` field, which the
 /// standard request types silently drop. `fee_currency = None` means the fee is paid in
 /// native CELO.
+///
+/// Deserialization buffers values as [`RawValue`], so it requires serde_json and fails inside
+/// `#[serde(flatten)]` and `#[serde(untagged)]` wrappers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CeloTransactionRequest {
     /// The wrapped OP-stack transaction request.
