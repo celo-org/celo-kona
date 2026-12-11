@@ -197,7 +197,22 @@ fn celo_cli_command() -> clap::Command {
             // `--url` (legacy single-archive) is rejected at runtime; hide it so the modular
             // manifest flags are the only advertised download path.
             .mut_arg("url", |a| a.hide(true))
+            // Without all transactions, upstream configures body pruning, which breaks op-node
+            // derivation.
+            .mut_args(|a| match a.get_id().to_string().as_str() {
+                "with_txs_since" | "with_txs_distance" => {
+                    a.hide(true).value_parser(reject_partial_txs)
+                }
+                "with_txs" => a,
+                id if id.starts_with("with_") => a.requires("with_txs"),
+                _ => a,
+            })
         })
+}
+
+/// Value parser that rejects `download --with-txs-since` and `--with-txs-distance`.
+const fn reject_partial_txs(_: &str) -> Result<u64, &'static str> {
+    Err("op-node derivation needs all block bodies, use `--with-txs` instead")
 }
 
 /// Build the upstream op-reth clap [`Command`] with Celo-specific argument defaults applied.
@@ -865,6 +880,37 @@ mod tests {
         init_celo_pruning_defaults();
         let modes = &DefaultPruningValues::get_global().minimal_prune_modes;
         assert_eq!(modes.bodies_history, None);
+    }
+
+    #[test]
+    fn download_requires_all_transactions() {
+        use clap::error::ErrorKind;
+        let parse = |args: &str| {
+            celo_cli_command().try_get_matches_from(
+                ["celo-reth", "download"].into_iter().chain(args.split_whitespace()),
+            )
+        };
+
+        for args in ["--with-txs-since 1", "--with-txs-distance 1"] {
+            assert_eq!(parse(args).unwrap_err().kind(), ErrorKind::ValueValidation, "{args}");
+        }
+        for args in [
+            "--with-receipts",
+            "--with-receipts-since 1",
+            "--with-receipts-distance 1",
+            "--with-state-history",
+            "--with-state-history-since 1",
+            "--with-state-history-distance 1",
+            "--with-senders",
+            "--with-rocksdb",
+        ] {
+            let err = parse(args).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument, "{args}");
+            parse(&format!("{args} --with-txs")).unwrap();
+        }
+        for args in ["", "--with-txs", "--minimal", "--full", "-y --archive --without-rocksdb"] {
+            parse(args).unwrap();
+        }
     }
 
     #[test]
