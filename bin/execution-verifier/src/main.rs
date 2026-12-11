@@ -492,7 +492,10 @@ async fn verify_block(
         anyhow::anyhow!("block {block_number}: debug_executionWitness unavailable: {e}")
     })?;
     let outcome =
-        execute(rollup_config, witness_provider, parent_header, payload_attrs, block_number)?;
+        execute(rollup_config, witness_provider, parent_header, payload_attrs, block_number)
+            .inspect_err(|_| {
+                metrics.lock().block_verification_completed(false, start.elapsed());
+            })?;
 
     // Verify the result
     let verified = outcome.header.inner() == &executing_header;
@@ -505,6 +508,9 @@ async fn verify_block(
         );
     }
     metrics.lock().block_verification_completed(verified, start.elapsed());
+    // Track mismatched blocks too: holding the watermark at a permanent mismatch would stop it and
+    // the gauge for good. A fixed-range rerun therefore skips them; the warning above and the
+    // `failed` metric report them.
     tracker.lock().add_verified_block(block_number);
     anyhow::ensure!(
         verified,
