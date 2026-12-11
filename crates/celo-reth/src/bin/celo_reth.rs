@@ -7,8 +7,8 @@ use celo_reth::{
     celo_migrate_v2::CeloMigrateV2Command,
     chainspec::CeloChainSpecParser,
     download_repair::{
-        PostDownloadAction, post_download_action, reconcile_migrated_index_checkpoints,
-        url_download_requested,
+        PostDownloadAction, ensure_existing_config_keeps_bodies, post_download_action,
+        reconcile_migrated_index_checkpoints, url_download_requested,
     },
     node::{CeloConsensus, CeloNode, RollupArgs},
     payload::{
@@ -596,6 +596,9 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
             // Decide the post-download step from the parsed args before the async download runs, so
             // the borrowed `ArgMatches` isn't captured by the `'static` future.
             let action = post_download_action(download_matches);
+            if action == PostDownloadAction::Reconcile && !download_matches.get_flag("force") {
+                ensure_existing_config_keeps_bodies(&env)?;
+            }
             runner.run_until_ctrl_c(async move {
                 cmd.execute::<CeloNode>().await?;
                 match action {
