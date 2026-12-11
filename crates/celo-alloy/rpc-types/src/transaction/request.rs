@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use alloy_consensus::{
     Sealed, SignableTransaction, Signed, TxEip1559, TxEip4844, TxEip4844Variant, TypedTransaction,
 };
@@ -10,12 +10,16 @@ use celo_alloy_consensus::{CeloTxEnvelope, CeloTypedTransaction, TxCip64};
 use op_alloy_consensus::TxDeposit;
 use op_alloy_rpc_types::OpTransactionRequest;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 /// Builder for [`CeloTypedTransaction`].
 ///
 /// Wraps [`OpTransactionRequest`] and adds the Celo CIP-64 `feeCurrency` field, which the
 /// standard request types silently drop. `fee_currency = None` means the fee is paid in
 /// native CELO.
+///
+/// Deserialization buffers values as [`RawValue`], so it requires serde_json and fails inside
+/// `#[serde(flatten)]` and `#[serde(untagged)]` wrappers.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CeloTransactionRequest {
     /// The wrapped OP-stack transaction request.
@@ -49,13 +53,15 @@ impl<'de> Deserialize<'de> for CeloTransactionRequest {
     }
 }
 
-/// Reads the request a key at a time rather than through a [`serde_json::Value`].
+/// Reads the request a key at a time, buffering each value as raw JSON text.
 ///
-/// Two reasons. go-ethereum matches JSON keys case-insensitively, so op-geth binds any
-/// casing of `feeCurrency` to the same field; serde does not, and a request using minipay's
+/// go-ethereum matches JSON keys case-insensitively, so op-geth binds any casing of
+/// `feeCurrency` to the same field; serde does not, and a request using minipay's
 /// `feecurrency` would read as a native-fee tx and get a surcharge-free, and thus too low,
-/// gas estimate. And a `Value` coalesces repeated keys before anyone can count them, which
-/// would lose the duplicate-field rejection every derived request type gives.
+/// gas estimate. Every other value reaches [`OpTransactionRequest`] as its original text, so
+/// the derived impls reject repeated keys at any depth, as upstream does; a
+/// [`serde_json::Value`] would keep only the last of each. Buffering as [`RawValue`] means
+/// only serde_json deserializers can drive this visitor.
 struct CeloTransactionRequestVisitor;
 
 impl<'de> serde::de::Visitor<'de> for CeloTransactionRequestVisitor {
@@ -68,11 +74,11 @@ impl<'de> serde::de::Visitor<'de> for CeloTransactionRequestVisitor {
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         use serde::de::Error as _;
 
-        let mut rest = serde_json::Map::new();
+        let mut rest = BTreeMap::new();
         let mut fee_currency_raw = None;
 
         while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value::<serde_json::Value>()?;
+            let value = map.next_value::<Box<RawValue>>()?;
             if key.eq_ignore_ascii_case("feecurrency") {
                 if fee_currency_raw.is_some() {
                     return Err(A::Error::custom("duplicate feeCurrency fields"));
@@ -86,12 +92,12 @@ impl<'de> serde::de::Visitor<'de> for CeloTransactionRequestVisitor {
         // A missing key or JSON `null` means native fee. Anything else that fails to parse
         // is a hard error, so a CIP-64 request never falls back to native fees unnoticed.
         let fee_currency = match fee_currency_raw {
-            Some(raw) => serde_json::from_value(raw).map_err(A::Error::custom)?,
+            Some(raw) => serde_json::from_str(raw.get()).map_err(A::Error::custom)?,
             None => None,
         };
 
-        let inner =
-            serde_json::from_value(serde_json::Value::Object(rest)).map_err(A::Error::custom)?;
+        let rest = serde_json::to_string(&rest).map_err(A::Error::custom)?;
+        let inner = serde_json::from_str(&rest).map_err(A::Error::custom)?;
         Ok(CeloTransactionRequest { inner, fee_currency })
     }
 }
@@ -721,6 +727,75 @@ mod tests {
         }"#;
         let err = serde_json::from_str::<CeloTransactionRequest>(json).unwrap_err();
         assert!(err.to_string().contains("duplicate feeCurrency fields"));
+    }
+
+    #[test]
+    fn serde_duplicate_access_list_field_errors() {
+        // Nested objects keep the upstream rejection too, as op-reth's RPC gives.
+        let json = r#"{"accessList": [{
+            "address": "0x0000000000000000000000000000000000000001",
+            "address": "0x0000000000000000000000000000000000000002",
+            "storageKeys": []
+        }]}"#;
+        assert!(serde_json::from_str::<OpTransactionRequest>(json).is_err());
+        let err = serde_json::from_str::<CeloTransactionRequest>(json).unwrap_err();
+        assert!(err.to_string().contains("duplicate field `address`"), "{err}");
+    }
+
+    #[test]
+    fn serde_duplicate_authorization_list_field_errors() {
+        let json = r#"{"authorizationList": [{
+            "chainId": "0x1",
+            "address": "0x0000000000000000000000000000000000000001",
+            "address": "0x0000000000000000000000000000000000000002",
+            "nonce": "0x0",
+            "yParity": "0x0",
+            "r": "0x1",
+            "s": "0x1"
+        }]}"#;
+        assert!(serde_json::from_str::<OpTransactionRequest>(json).is_err());
+        let err = serde_json::from_str::<CeloTransactionRequest>(json).unwrap_err();
+        assert!(err.to_string().contains("duplicate field `address`"), "{err}");
+    }
+
+    #[test]
+    fn serde_input_data_fee_currency_and_access_list_roundtrip() {
+        let json = r#"{
+            "to": "0x0000000000000000000000000000000000000000",
+            "input": "0x1234",
+            "data": "0x1234",
+            "FEECURRENCY": "0x765DE816845861e75A25fCA122bb6898B8B1282a",
+            "accessList": [{
+                "address": "0x0000000000000000000000000000000000000001",
+                "storageKeys": ["0x0000000000000000000000000000000000000000000000000000000000000002"]
+            }]
+        }"#;
+        let deser: CeloTransactionRequest = serde_json::from_str(json).unwrap();
+        assert_eq!(deser.fee_currency, Some(sample_fc()));
+        let inner = deser.inner.as_ref();
+        assert_eq!(inner.input.input.as_ref().map(|b| &b[..]), Some(&[0x12, 0x34][..]));
+        assert_eq!(inner.input.data.as_ref().map(|b| &b[..]), Some(&[0x12, 0x34][..]));
+        assert_eq!(inner.access_list.as_ref().unwrap().0[0].storage_keys.len(), 1);
+
+        let reser = serde_json::to_string(&deser).unwrap();
+        let again: CeloTransactionRequest = serde_json::from_str(&reser).unwrap();
+        assert_eq!(again, deser, "{reser}");
+    }
+
+    #[test]
+    fn serde_parses_inside_rpc_wrapper_types() {
+        // The visitor buffers values as `RawValue`, which serde's `flatten`/`untagged`
+        // buffering cannot drive. Guards the reth RPC wrappers that carry requests.
+        let req = r#"{"to": "0x0000000000000000000000000000000000000000", "feeCurrency": "0x765DE816845861e75A25fCA122bb6898B8B1282a"}"#;
+
+        let bundle: alloy_rpc_types_eth::Bundle<CeloTransactionRequest> =
+            serde_json::from_str(&format!(r#"{{"transactions": [{req}]}}"#)).unwrap();
+        assert_eq!(bundle.transactions[0].fee_currency, Some(sample_fc()));
+
+        let payload: alloy_rpc_types_eth::simulate::SimulatePayload<CeloTransactionRequest> =
+            serde_json::from_str(&format!(r#"{{"blockStateCalls": [{{"calls": [{req}]}}]}}"#))
+                .unwrap();
+        assert_eq!(payload.block_state_calls[0].calls[0].fee_currency, Some(sample_fc()));
     }
 
     // -----------------------------------------------------------------------
