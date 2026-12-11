@@ -132,6 +132,25 @@ pub fn url_download_requested(matches: &ArgMatches) -> bool {
     matches.value_source("url").is_some()
 }
 
+/// Refuse to download over a reth.toml that prunes block bodies, which op-node derivation needs.
+/// Without `--force`, the download keeps an existing reth.toml.
+pub fn ensure_existing_config_keeps_bodies(
+    env: &EnvironmentArgs<CeloChainSpecParser>,
+) -> Result<()> {
+    let config_path = env.datadir.clone().resolve_datadir(env.chain.chain()).config();
+    if !config_path.exists() {
+        return Ok(());
+    }
+    match read_prune_segments(&config_path)?.bodies_history {
+        // `node --full` prunes bodies before the merge, which on Celo is block 0.
+        None | Some(PruneMode::Before(0)) => Ok(()),
+        Some(mode) => eyre::bail!(
+            "{config_path:?} prunes block bodies ({mode:?}), which op-node derivation needs. \
+             Use `--force` to replace the existing datadir."
+        ),
+    }
+}
+
 /// Reconcile the `TransactionLookup` checkpoint a `rocksdb_indices`-less `celo-reth download` reset
 /// to block `0`, advancing it to the migration block for a migrated Celo chain so the node rebuilds
 /// it over real blocks instead of crashing on the header-only pre-migration gap.
@@ -339,7 +358,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::FromArgMatches;
     use reth_cli::chainspec::ChainSpecParser;
+    use reth_node_core::args::PruningArgs;
     use reth_provider::{DatabaseProviderFactory, test_utils::create_test_provider_factory};
 
     /// Only `TransactionLookup` is advanced. The two history stages reth also resets must be
@@ -434,6 +455,27 @@ mod tests {
         ] {
             let matches = download_matches(args);
             assert!(!url_download_requested(&matches), "{args:?} must not be --url mode");
+        }
+    }
+
+    #[test]
+    fn existing_config_must_keep_bodies() {
+        for chain in CeloChainSpecParser::SUPPORTED_CHAINS {
+            let dir = tempfile::tempdir().unwrap();
+            let datadir = dir.path().to_str().unwrap();
+            let matches = download_matches(&["--chain", chain, "--datadir", datadir]);
+            let env = EnvironmentArgs::<CeloChainSpecParser>::from_arg_matches(&matches).unwrap();
+            ensure_existing_config_keeps_bodies(&env).expect("no reth.toml");
+
+            let full = PruningArgs { full: true, ..Default::default() };
+            let prune = full.prune_config(env.chain.as_ref()).unwrap();
+            let mut config = Config { prune, ..Default::default() };
+            config.save(&dir.path().join("reth.toml")).unwrap();
+            ensure_existing_config_keeps_bodies(&env).expect("node --full");
+
+            config.prune.segments.bodies_history = Some(PruneMode::Distance(10_064));
+            config.save(&dir.path().join("reth.toml")).unwrap();
+            assert!(ensure_existing_config_keeps_bodies(&env).is_err());
         }
     }
 
