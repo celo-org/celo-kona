@@ -36,7 +36,7 @@ use reth_db::DatabaseEnv;
 use reth_db_api::database_metrics::DatabaseMetrics;
 use reth_node_builder::{FullNodeComponents, NodeBuilder, WithLaunchContext};
 use reth_node_core::{
-    args::{LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
+    args::{DefaultPruningValues, LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
     version::{default_reth_version_metadata, try_init_version_metadata},
 };
 use reth_node_metrics::recorder::install_prometheus_recorder;
@@ -48,6 +48,7 @@ use reth_optimism_rpc::{
     eth::proofs::{EthApiExt, EthApiOverrideServer},
 };
 use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
+use reth_prune_types::PruneMode;
 use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use reth_tracing::{Layers, TracingGuards};
@@ -343,9 +344,28 @@ fn init_celo_download_defaults() {
     let _ = DownloadDefaults::default().with_snapshot_source_url(SNAPSHOTS_SOURCE_URL).try_init();
 }
 
+/// Blocks of bodies the minimal pruning preset keeps: 11.6 days on Celo.
+///
+/// op-node derivation reads the L1-info deposit from block bodies: up to 12 hours (43,200 Celo
+/// blocks) back after execution-layer sync, and on restart up to a sequencing window (86,400 Celo
+/// blocks) back, more while the safe head lags or when starting from an older safedb. Upstream's
+/// preset keeps only 10,064 blocks, so op-reth rejects `--minimal`. 1,000,000 is also a step in
+/// `download`'s interactive selector.
+const MINIMAL_BODIES_DISTANCE: u64 = 1_000_000;
+
+/// Upstream's pruning presets, except that minimal keeps [`MINIMAL_BODIES_DISTANCE`] blocks of
+/// bodies. `download` uses the minimal preset for `--minimal`, `-y` and as the interactive default.
+fn celo_pruning_defaults() -> DefaultPruningValues {
+    let mut defaults = DefaultPruningValues::default();
+    defaults.minimal_prune_modes.bodies_history =
+        Some(PruneMode::Distance(MINIMAL_BODIES_DISTANCE));
+    defaults
+}
+
 fn main() {
     init_celo_version_metadata();
     init_celo_download_defaults();
+    celo_pruning_defaults().try_init().expect("pruning defaults are set only here");
     reth_cli_util::sigsegv_handler::install();
 
     if std::env::var_os("RUST_BACKTRACE").is_none() {
@@ -781,6 +801,7 @@ fn spawn_proofs_db_metrics<S>(
 mod tests {
     use super::*;
     use clap::Args as _;
+    use reth_prune_types::PruneModes;
 
     #[test]
     fn test_builder_state_root_wait_accepts_duration_override() {
@@ -846,6 +867,17 @@ mod tests {
         let err = parse_upstream_cli(&argv(&["celo-reth", "node", "--minimal"]))
             .expect_err("--minimal must be rejected");
         assert!(err.to_string().contains("--minimal is not supported"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn minimal_preset_keeps_bodies_past_op_node_walk() {
+        let modes = celo_pruning_defaults().minimal_prune_modes;
+        assert_eq!(modes.bodies_history, Some(PruneMode::Distance(1_000_000)));
+        let upstream = DefaultPruningValues::default().minimal_prune_modes;
+        assert_eq!(
+            PruneModes { bodies_history: None, ..modes },
+            PruneModes { bodies_history: None, ..upstream }
+        );
     }
 
     #[test]
