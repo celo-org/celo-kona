@@ -55,13 +55,13 @@ use eyre::{Result, WrapErr};
 use reth_chainspec::EthChainSpec;
 use reth_cli_commands::common::EnvironmentArgs;
 use reth_config::Config;
-use reth_db::init_db;
+use reth_db::{init_db, open_db_read_only};
 use reth_db_api::{
     database::Database,
     tables,
     transaction::{DbTx, DbTxMut},
 };
-use reth_prune_types::{MINIMUM_UNWIND_SAFE_DISTANCE, PruneMode, PruneModes};
+use reth_prune_types::{MINIMUM_UNWIND_SAFE_DISTANCE, PruneMode, PruneModes, PruneSegment};
 use reth_stages_types::{StageCheckpoint, StageId};
 use std::path::Path;
 use tracing::{info, warn};
@@ -146,6 +146,22 @@ pub fn ensure_config_keeps_bodies(config_path: &Path, remedy: &str) -> Result<()
         eyre::bail!(
             "{config_path:?} keeps block bodies for only {MINIMUM_UNWIND_SAFE_DISTANCE} blocks, too \
              few for op-node derivation. {remedy}"
+        );
+    }
+    Ok(())
+}
+
+/// Refuse a finished download that recorded 10,064-block body pruning, as an interactive selection
+/// with too few transactions does. The download records it in the database even when it keeps an
+/// existing reth.toml.
+pub fn ensure_download_keeps_bodies(env: &EnvironmentArgs<CeloChainSpecParser>) -> Result<()> {
+    let db_path = env.datadir.clone().resolve_datadir(env.chain.chain()).db();
+    let db = open_db_read_only(&db_path, env.db.database_args())?;
+    let checkpoint = db.tx()?.get::<tables::PruneCheckpoints>(PruneSegment::Bodies)?;
+    if checkpoint.map(|c| c.prune_mode) == Some(SHORT_BODIES_HISTORY) {
+        eyre::bail!(
+            "The download kept block bodies for only {MINIMUM_UNWIND_SAFE_DISTANCE} blocks, too few \
+             for op-node derivation. Rerun it with `--force` and more transactions."
         );
     }
     Ok(())
@@ -362,6 +378,7 @@ mod tests {
     use reth_cli::chainspec::ChainSpecParser;
     use reth_node_core::args::PruningArgs;
     use reth_provider::{DatabaseProviderFactory, test_utils::create_test_provider_factory};
+    use reth_prune_types::PruneCheckpoint;
 
     /// Only `TransactionLookup` is advanced. The two history stages reth also resets must be
     /// absent: advancing them would skip the prune-checkpoint write that keeps historical reads
@@ -482,6 +499,30 @@ mod tests {
             config.prune.segments.bodies_history = Some(PruneMode::Distance(10_064));
             config.save(&config_path).unwrap();
             assert!(check().is_err());
+        }
+    }
+
+    #[test]
+    fn download_must_keep_bodies() {
+        let dir = tempfile::tempdir().unwrap();
+        let datadir = dir.path().to_str().unwrap();
+        let matches = download_matches(&["--chain", "celo-sepolia", "--datadir", datadir]);
+        let env = EnvironmentArgs::<CeloChainSpecParser>::from_arg_matches(&matches).unwrap();
+        drop(init_db(dir.path().join("db"), env.db.database_args()).unwrap());
+        ensure_download_keeps_bodies(&env).expect("no checkpoint");
+
+        for (mode, keeps) in
+            [(PruneMode::Distance(100_000), true), (PruneMode::Distance(10_064), false)]
+        {
+            // Closed before the check, which opens the database read-only.
+            let db = init_db(dir.path().join("db"), env.db.database_args()).unwrap();
+            let tx = db.tx_mut().unwrap();
+            let checkpoint =
+                PruneCheckpoint { block_number: None, tx_number: None, prune_mode: mode };
+            tx.put::<tables::PruneCheckpoints>(PruneSegment::Bodies, checkpoint).unwrap();
+            tx.commit().unwrap();
+            drop(db);
+            assert_eq!(ensure_download_keeps_bodies(&env).is_ok(), keeps, "{mode:?}");
         }
     }
 
