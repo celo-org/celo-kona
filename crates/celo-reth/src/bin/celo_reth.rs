@@ -21,7 +21,7 @@ use celo_reth::{
     snapshot_manifest::CeloSnapshotManifestCommand,
     state_import::ImportCeloStateCommand,
 };
-use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
+use clap::{ArgGroup, ArgMatches, CommandFactory, FromArgMatches, Parser};
 use futures_util::FutureExt;
 use reth_chainspec::EthChainSpec;
 use reth_cli_commands::{
@@ -48,7 +48,7 @@ use reth_optimism_rpc::{
     eth::proofs::{EthApiExt, EthApiOverrideServer},
 };
 use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
-use reth_prune_types::PruneMode;
+use reth_prune_types::{MINIMUM_UNWIND_SAFE_DISTANCE, PruneMode};
 use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use reth_tracing::{Layers, TracingGuards};
@@ -198,7 +198,27 @@ fn celo_cli_command() -> clap::Command {
             // `--url` (legacy single-archive) is rejected at runtime; hide it so the modular
             // manifest flags are the only advertised download path.
             .mut_arg("url", |a| a.hide(true))
+            // Without transactions, or with at most 10,064 blocks of them, upstream keeps bodies
+            // for 10,064 blocks, too few for op-node derivation.
+            .group(ArgGroup::new("txs").args(["with_txs", "with_txs_since", "with_txs_distance"]))
+            .mut_args(|a| match a.get_id().as_str() {
+                "with_txs_distance" => a.value_parser(parse_txs_distance),
+                id if id.starts_with("with_") && !id.starts_with("with_txs") => a.requires("txs"),
+                _ => a,
+            })
         })
+}
+
+/// Parse `download --with-txs-distance`, rejecting distances upstream raises to 10,064 blocks.
+fn parse_txs_distance(value: &str) -> Result<u64, String> {
+    let distance: u64 = value.parse().map_err(|e| format!("{e}"))?;
+    if distance <= MINIMUM_UNWIND_SAFE_DISTANCE {
+        return Err(format!(
+            "must exceed {MINIMUM_UNWIND_SAFE_DISTANCE}: upstream raises smaller values to it, and \
+             that few block bodies break op-node derivation"
+        ));
+    }
+    Ok(distance)
 }
 
 /// Build the upstream op-reth clap [`Command`] with Celo-specific argument defaults applied.
@@ -895,6 +915,42 @@ mod tests {
             PruneModes { bodies_history: None, ..modes },
             PruneModes { bodies_history: None, ..upstream }
         );
+    }
+
+    #[test]
+    fn download_requires_enough_transactions() {
+        use clap::error::ErrorKind;
+        let parse = |args: &str| {
+            celo_cli_command().try_get_matches_from(
+                ["celo-reth", "download"].into_iter().chain(args.split_whitespace()),
+            )
+        };
+
+        for args in [
+            "--with-receipts",
+            "--with-receipts-since 1",
+            "--with-receipts-distance 1",
+            "--with-state-history",
+            "--with-state-history-since 1",
+            "--with-state-history-distance 1",
+            "--with-rocksdb",
+        ] {
+            assert_eq!(
+                parse(args).unwrap_err().kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{args}"
+            );
+            for txs in ["--with-txs", "--with-txs-since 1", "--with-txs-distance 10065"] {
+                parse(&format!("{args} {txs}")).unwrap();
+            }
+        }
+        for distance in ["1", "10064"] {
+            let err = parse(&format!("--with-txs-distance {distance}")).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{distance}");
+        }
+        for args in ["", "--minimal", "--full", "-y --archive --without-rocksdb"] {
+            parse(args).unwrap();
+        }
     }
 
     #[test]
