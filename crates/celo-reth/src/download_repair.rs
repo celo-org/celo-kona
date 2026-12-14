@@ -61,7 +61,7 @@ use reth_db_api::{
     tables,
     transaction::{DbTx, DbTxMut},
 };
-use reth_prune_types::{PruneMode, PruneModes};
+use reth_prune_types::{MINIMUM_UNWIND_SAFE_DISTANCE, PruneMode, PruneModes};
 use reth_stages_types::{StageCheckpoint, StageId};
 use std::path::Path;
 use tracing::{info, warn};
@@ -130,6 +130,25 @@ pub fn post_download_action(matches: &ArgMatches) -> PostDownloadAction {
 /// actually passed it.
 pub fn url_download_requested(matches: &ArgMatches) -> bool {
     matches.value_source("url").is_some()
+}
+
+/// Body pruning that upstream's minimal preset and a selection without transactions configure:
+/// 10,064 blocks, too few for op-node derivation. Only this window is refused: longer ones are the
+/// operator's choice, as op-reth leaves `--prune.bodies.*`.
+const SHORT_BODIES_HISTORY: PruneMode = PruneMode::Distance(MINIMUM_UNWIND_SAFE_DISTANCE);
+
+/// Refuse a reth.toml that keeps 10,064 blocks of bodies, as earlier minimal downloads wrote.
+/// `remedy` tells the operator what to do instead.
+pub fn ensure_config_keeps_bodies(config_path: &Path, remedy: &str) -> Result<()> {
+    if config_path.exists() &&
+        read_prune_segments(config_path)?.bodies_history == Some(SHORT_BODIES_HISTORY)
+    {
+        eyre::bail!(
+            "{config_path:?} keeps block bodies for only {MINIMUM_UNWIND_SAFE_DISTANCE} blocks, too \
+             few for op-node derivation. {remedy}"
+        );
+    }
+    Ok(())
 }
 
 /// Reconcile the `TransactionLookup` checkpoint a `rocksdb_indices`-less `celo-reth download` reset
@@ -339,7 +358,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::FromArgMatches;
     use reth_cli::chainspec::ChainSpecParser;
+    use reth_node_core::args::PruningArgs;
     use reth_provider::{DatabaseProviderFactory, test_utils::create_test_provider_factory};
 
     /// Only `TransactionLookup` is advanced. The two history stages reth also resets must be
@@ -434,6 +455,33 @@ mod tests {
         ] {
             let matches = download_matches(args);
             assert!(!url_download_requested(&matches), "{args:?} must not be --url mode");
+        }
+    }
+
+    #[test]
+    fn existing_config_must_keep_bodies() {
+        for chain in CeloChainSpecParser::SUPPORTED_CHAINS {
+            let dir = tempfile::tempdir().unwrap();
+            let datadir = dir.path().to_str().unwrap();
+            let matches = download_matches(&["--chain", chain, "--datadir", datadir]);
+            let env = EnvironmentArgs::<CeloChainSpecParser>::from_arg_matches(&matches).unwrap();
+            let config_path = dir.path().join("reth.toml");
+            let check = || ensure_config_keeps_bodies(&config_path, "");
+            check().expect("no reth.toml");
+
+            let full = PruningArgs { full: true, ..Default::default() };
+            let prune = full.prune_config(env.chain.as_ref()).unwrap();
+            let mut config = Config { prune, ..Default::default() };
+            config.save(&config_path).unwrap();
+            check().expect("node --full");
+
+            config.prune.segments.bodies_history = Some(PruneMode::Distance(50_000));
+            config.save(&config_path).unwrap();
+            check().expect("chosen window");
+
+            config.prune.segments.bodies_history = Some(PruneMode::Distance(10_064));
+            config.save(&config_path).unwrap();
+            assert!(check().is_err());
         }
     }
 
