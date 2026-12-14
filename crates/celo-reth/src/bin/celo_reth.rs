@@ -214,11 +214,22 @@ fn upstream_cli_command() -> clap::Command {
             return sub;
         }
         sub.mut_args(|a| if a.get_id() == "rpc_tx_fee_cap" { a.default_value("1000") } else { a })
+            // Allowed by celo-reth, see `celo_pruning_defaults`.
+            .mut_arg("minimal", |a| {
+                a.hide(false).long_help(
+                    "Run minimal storage mode with maximum pruning and smaller static files.\n\n\
+                     Prunes sender recovery and transaction lookup fully, and keeps 64 blocks of \
+                     receipts, 10,064 blocks of account and storage history, and 1,000,000 blocks \
+                     of block bodies (11.6 days on Celo) for op-node derivation. Uses 10,000 \
+                     blocks per static file segment.",
+                )
+            })
     })
 }
 
 /// Parse `argv` into the upstream op-reth [`Cli`] with the Celo defaults from
-/// [`upstream_cli_command`], rejecting op-reth's denied arguments (e.g. `--minimal`).
+/// [`upstream_cli_command`], rejecting op-reth's denied arguments except `--minimal`, which
+/// celo-reth allows (see [`celo_pruning_defaults`]).
 ///
 /// op-reth's `try_parse_with_denied_args_from` builds its own command, so it cannot carry our
 /// defaults; it runs only for its denied-argument check and its result is discarded. Our
@@ -227,7 +238,9 @@ fn parse_upstream_cli(
     argv: &[OsString],
 ) -> Result<Cli<CeloChainSpecParser, CeloArgs>, clap::error::Error> {
     let mut matches = upstream_cli_command().try_get_matches_from(argv)?;
-    Cli::<CeloChainSpecParser, CeloArgs>::try_parse_with_denied_args_from(argv)?;
+    Cli::<CeloChainSpecParser, CeloArgs>::try_parse_with_denied_args_from(
+        argv.iter().filter(|arg| *arg != "--minimal"),
+    )?;
     Cli::<CeloChainSpecParser, CeloArgs>::from_arg_matches_mut(&mut matches)
 }
 
@@ -354,7 +367,8 @@ fn init_celo_download_defaults() {
 const MINIMAL_BODIES_DISTANCE: u64 = 1_000_000;
 
 /// Upstream's pruning presets, except that minimal keeps [`MINIMAL_BODIES_DISTANCE`] blocks of
-/// bodies. `download` uses the minimal preset for `--minimal`, `-y` and as the interactive default.
+/// bodies. Used by `node --minimal`, and by `download` for `--minimal`, `-y` and as the interactive
+/// default.
 fn celo_pruning_defaults() -> DefaultPruningValues {
     let mut defaults = DefaultPruningValues::default();
     defaults.minimal_prune_modes.bodies_history =
@@ -859,14 +873,17 @@ mod tests {
         assert_eq!(render_fee_currency_limits(&HashMap::new()), "");
     }
 
-    /// `--minimal` prunes block bodies to a fixed 10,064-block window, which derivation cannot
-    /// tolerate. Only op-reth's denied-args parser rejects it; `clap::Parser::parse` builds the
-    /// upstream command directly and accepts it silently.
+    /// op-reth denies `node --minimal`; celo-reth allows it with a wider body window.
     #[test]
-    fn minimal_is_rejected() {
-        let err = parse_upstream_cli(&argv(&["celo-reth", "node", "--minimal"]))
-            .expect_err("--minimal must be rejected");
-        assert!(err.to_string().contains("--minimal is not supported"), "unexpected error: {err}");
+    fn minimal_is_allowed() {
+        let cli = parse_upstream_cli(&argv(&["celo-reth", "node", "--minimal"])).unwrap();
+        let reth_optimism_cli::commands::Commands::Node(node) = cli.command else {
+            panic!("expected node")
+        };
+        assert!(node.pruning.minimal);
+        let mut cmd = upstream_cli_command();
+        let help = cmd.find_subcommand_mut("node").unwrap().render_long_help().to_string();
+        assert!(help.contains("1,000,000 blocks of block bodies"), "{help}");
     }
 
     #[test]
