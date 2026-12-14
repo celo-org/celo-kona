@@ -36,7 +36,7 @@ use reth_db::DatabaseEnv;
 use reth_db_api::database_metrics::DatabaseMetrics;
 use reth_node_builder::{FullNodeComponents, NodeBuilder, WithLaunchContext};
 use reth_node_core::{
-    args::{DefaultPruningValues, LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
+    args::{DefaultPruningValues, LogArgs, OtlpInitStatus, OtlpLogsStatus, PruningArgs, TraceArgs},
     version::{default_reth_version_metadata, try_init_version_metadata},
 };
 use reth_node_metrics::recorder::install_prometheus_recorder;
@@ -52,7 +52,7 @@ use reth_prune_types::{MINIMUM_UNWIND_SAFE_DISTANCE, PruneMode};
 use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use reth_tracing::{Layers, TracingGuards};
-use std::{collections::HashMap, ffi::OsString, sync::Arc, time::Duration};
+use std::{collections::HashMap, ffi::OsString, path::Path, sync::Arc, time::Duration};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -247,6 +247,22 @@ fn upstream_cli_command() -> clap::Command {
     })
 }
 
+/// Refuse to start on a reth.toml that keeps 10,064 blocks of bodies, as datadirs from earlier
+/// minimal downloads have, unless the command line sets body pruning, which takes precedence.
+fn ensure_node_keeps_bodies(
+    pruning: &PruningArgs,
+    chain: &OpChainSpec,
+    config_path: &Path,
+) -> eyre::Result<()> {
+    if pruning.prune_config(chain).is_some_and(|prune| prune.segments.bodies_history.is_some()) {
+        return Ok(());
+    }
+    ensure_config_keeps_bodies(
+        config_path,
+        "Start `node` with `--minimal`, which keeps 1,000,000 blocks, or with `--full`.",
+    )
+}
+
 /// Parse `argv` into the upstream op-reth [`Cli`] with the Celo defaults from
 /// [`upstream_cli_command`], rejecting op-reth's denied arguments except `--minimal`, which
 /// celo-reth allows (see [`celo_pruning_defaults`]).
@@ -434,6 +450,12 @@ fn main() {
 
     if let Err(err) = parse_upstream_cli(&argv).unwrap_or_else(|err| err.exit()).run(
         async move |builder, celo_args| {
+            let node_config = builder.config();
+            ensure_node_keeps_bodies(
+                &node_config.pruning,
+                &node_config.chain,
+                &node_config.config.clone().unwrap_or_else(|| node_config.datadir().config()),
+            )?;
             let tree_config = builder.config().tree_config();
             validate_shared_sparse_trie(
                 tree_config.share_sparse_trie_with_payload_builder(),
@@ -966,6 +988,27 @@ mod tests {
     fn node_without_denied_args_still_parses() {
         parse_upstream_cli(&argv(&["celo-reth", "node"]))
             .expect("a plain `node` invocation must still parse");
+    }
+
+    #[test]
+    fn node_refuses_short_body_window_in_reth_toml() {
+        use reth_optimism_cli::commands::Commands;
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("reth.toml");
+        std::fs::write(&config_path, "[prune.segments.bodies_history]\ndistance = 10064\n")
+            .unwrap();
+        let check = |args: &[&str]| {
+            let base = ["celo-reth", "node", "--chain", "celo-sepolia"];
+            let cli = parse_upstream_cli(&argv(&[base.as_slice(), args].concat())).unwrap();
+            let Commands::Node(node) = cli.command else { panic!("expected node") };
+            ensure_node_keeps_bodies(&node.pruning, &node.chain, &config_path)
+        };
+
+        assert!(check(&[]).is_err());
+        assert!(check(&["--prune.receipts.distance", "100000"]).is_err());
+        for args in [["--minimal"].as_slice(), &["--full"], &["--prune.bodies.distance", "50000"]] {
+            check(args).unwrap();
+        }
     }
 
     fn argv(args: &[&str]) -> Vec<OsString> {
