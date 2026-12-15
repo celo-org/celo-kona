@@ -14,9 +14,8 @@ use revm::{
     context::TxEnv,
     context_interface::transaction::Transaction,
     handler::SystemCallTx,
-    primitives::{B256, Log, TxKind, U256},
+    primitives::{B256, TxKind, U256},
 };
-use std::vec::Vec;
 
 #[auto_impl(&, &mut, Box, Arc)]
 pub trait CeloTxTr: OpTxTr {
@@ -41,15 +40,12 @@ pub trait CeloTxTr: OpTxTr {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-/// Logs and gas tracking for CIP-64 debit and credit EVM calls.
+/// Gas tracking and base fee for CIP-64 debit and credit EVM calls.
 pub struct Cip64Info {
     /// Gas spent by the debit call, raw — before refunds
     pub debit_gas_spent: u64,
     /// Gas spent by the credit call, raw — before refunds
     pub credit_gas_spent: u64,
-    /// Logs from system calls (debit/credit) that need to be merged into the final receipt
-    pub logs_pre: Vec<Log>,
-    pub logs_post: Vec<Log>,
     /// Base fee converted to the ERC20 fee currency (set during handler execution)
     pub base_fee_in_erc20: Option<u128>,
 }
