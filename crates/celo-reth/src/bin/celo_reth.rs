@@ -7,8 +7,8 @@ use celo_reth::{
     celo_migrate_v2::CeloMigrateV2Command,
     chainspec::CeloChainSpecParser,
     download_repair::{
-        PostDownloadAction, ensure_config_keeps_bodies, post_download_action,
-        reconcile_migrated_index_checkpoints, url_download_requested,
+        PostDownloadAction, ensure_config_keeps_bodies, ensure_download_keeps_bodies,
+        post_download_action, reconcile_migrated_index_checkpoints, url_download_requested,
     },
     node::{CeloConsensus, CeloNode, RollupArgs},
     payload::{
@@ -629,7 +629,10 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
             runner.run_until_ctrl_c(async move {
                 cmd.execute::<CeloNode>().await?;
                 match action {
-                    PostDownloadAction::Reconcile => reconcile_migrated_index_checkpoints(env),
+                    PostDownloadAction::Reconcile => {
+                        ensure_download_keeps_bodies(&env)?;
+                        reconcile_migrated_index_checkpoints(env)
+                    }
                     PostDownloadAction::Skip => Ok(()),
                 }
             })
