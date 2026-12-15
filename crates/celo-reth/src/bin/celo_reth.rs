@@ -36,7 +36,7 @@ use reth_db::DatabaseEnv;
 use reth_db_api::database_metrics::DatabaseMetrics;
 use reth_node_builder::{FullNodeComponents, NodeBuilder, WithLaunchContext};
 use reth_node_core::{
-    args::{LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
+    args::{DefaultPruningValues, LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
     version::{default_reth_version_metadata, try_init_version_metadata},
 };
 use reth_node_metrics::recorder::install_prometheus_recorder;
@@ -194,6 +194,12 @@ fn celo_cli_command() -> clap::Command {
                     DEFAULT_MANIFEST_URL_SEPOLIA,
                 )
             })
+            // `--minimal` is rejected at runtime, see `reject_minimal_download`.
+            .mut_arg("minimal", |a| a.hide(true))
+            .mut_arg("non_interactive", |a| {
+                a.help("Skip interactive component selection. Without `--with-*` flags, downloads the full node set.")
+                    .long_help(None)
+            })
             // `--url` (legacy single-archive) is rejected at runtime; hide it so the modular
             // manifest flags are the only advertised download path.
             .mut_arg("url", |a| a.hide(true))
@@ -343,9 +349,32 @@ fn init_celo_download_defaults() {
     let _ = DownloadDefaults::default().with_snapshot_source_url(SNAPSHOTS_SOURCE_URL).try_init();
 }
 
+/// Pruning defaults whose minimal preset is the full one.
+///
+/// op-reth rejects `node --minimal` because the preset prunes block bodies, which op-node
+/// derivation needs. `download` rejects `--minimal` too, but still uses the preset for
+/// `--non-interactive` and as the interactive default.
+fn celo_pruning_defaults() -> DefaultPruningValues {
+    let mut defaults = DefaultPruningValues::default();
+    defaults.minimal_prune_modes = defaults.full_prune_modes.clone();
+    defaults
+}
+
+/// Reject `download --minimal`, matching op-reth's rejection of `node --minimal`.
+fn reject_minimal_download(matches: &ArgMatches) -> eyre::Result<()> {
+    if matches.get_flag("minimal") {
+        eyre::bail!(
+            "--minimal is not supported: it prunes block bodies, which op-node derivation needs. \
+             Use --full or --archive."
+        );
+    }
+    Ok(())
+}
+
 fn main() {
     init_celo_version_metadata();
     init_celo_download_defaults();
+    celo_pruning_defaults().try_init().expect("pruning defaults are set only here");
     reth_cli_util::sigsegv_handler::install();
 
     if std::env::var_os("RUST_BACKTRACE").is_none() {
@@ -565,6 +594,7 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
                      --manifest-url or --manifest-path.",
                 );
             }
+            reject_minimal_download(download_matches)?;
             let env = EnvironmentArgs::<CeloChainSpecParser>::from_arg_matches(download_matches)?;
             // Decide the post-download step from the parsed args before the async download runs, so
             // the borrowed `ArgMatches` isn't captured by the `'static` future.
@@ -846,6 +876,28 @@ mod tests {
         let err = parse_upstream_cli(&argv(&["celo-reth", "node", "--minimal"]))
             .expect_err("--minimal must be rejected");
         assert!(err.to_string().contains("--minimal is not supported"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn minimal_preset_matches_full() {
+        let defaults = celo_pruning_defaults();
+        assert_eq!(defaults.minimal_prune_modes, defaults.full_prune_modes);
+        assert_eq!(defaults.minimal_prune_modes.bodies_history, None);
+    }
+
+    #[test]
+    fn download_rejects_minimal() {
+        let download = |args: &[&str]| {
+            let matches = celo_cli_command()
+                .try_get_matches_from(["celo-reth", "download"].iter().chain(args))
+                .unwrap();
+            reject_minimal_download(matches.subcommand_matches(DOWNLOAD).unwrap())
+        };
+        let err = download(&["--minimal"]).unwrap_err();
+        assert!(err.to_string().contains("--minimal is not supported"), "{err}");
+        for args in [[].as_slice(), &["--full"], &["-y"], &["--archive"]] {
+            download(args).unwrap();
+        }
     }
 
     #[test]

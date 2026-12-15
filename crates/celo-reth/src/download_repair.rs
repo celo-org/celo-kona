@@ -254,8 +254,8 @@ where
                  `{segment}` history from block {floor}, before the migration block \
                  {migration_block}, so the stage must index the header-only pre-migration gap and \
                  startup hits `BlockBodyIndicesNotFound`. Re-run with RocksDB indices (`--archive` \
-                 without `--without-rocksdb`, or `--with-rocksdb`) for an archive node, or a \
-                 `--full`/`--minimal` preset (history retained only past the migration block)."
+                 without `--without-rocksdb`, or `--with-rocksdb`) for an archive node, or \
+                 `--full` (history retained only past the migration block)."
             );
         }
     }
