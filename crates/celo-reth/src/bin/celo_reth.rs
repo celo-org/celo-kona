@@ -4,7 +4,6 @@ use alloy_celo_evm::blocklist::FeeCurrencyBlocklist;
 use alloy_primitives::Address;
 use celo_reth::{
     CeloEvmConfig,
-    celo_migrate_v2::CeloMigrateV2Command,
     chainspec::CeloChainSpecParser,
     download_repair::{
         PostDownloadAction, post_download_action, reconcile_migrated_index_checkpoints,
@@ -64,23 +63,12 @@ const PRUNE: &str = "prune";
 const RE_EXECUTE: &str = "re-execute";
 const DOWNLOAD: &str = "download";
 const SNAPSHOT_MANIFEST: &str = "snapshot-manifest";
-const CELO_MIGRATE_V2: &str = "celo-migrate-v2";
 const PROOFS: &str = "proofs";
 
 /// All Celo-intercepted subcommand names. Each one is dispatched in `run_celo_subcommand`
 /// against `CeloNode` instead of letting op-reth's `Cli` route it to `OpNode`.
-const CELO_SUBCOMMANDS: &[&str] = &[
-    IMPORT_CELO_STATE,
-    STAGE,
-    DB,
-    P2P,
-    PRUNE,
-    RE_EXECUTE,
-    DOWNLOAD,
-    SNAPSHOT_MANIFEST,
-    CELO_MIGRATE_V2,
-    PROOFS,
-];
+const CELO_SUBCOMMANDS: &[&str] =
+    &[IMPORT_CELO_STATE, STAGE, DB, P2P, PRUNE, RE_EXECUTE, DOWNLOAD, SNAPSHOT_MANIFEST, PROOFS];
 
 /// Default snapshot manifest URLs for `celo-reth download`, served from the cLabs-operated
 /// `snapshots.celo.org` publication endpoint. Override the upstream `--manifest-url` default
@@ -150,10 +138,6 @@ enum CeloCommand {
     /// Defaults `--chain-id` to Celo Mainnet (42220).
     #[command(name = SNAPSHOT_MANIFEST)]
     SnapshotManifest(Box<CeloSnapshotManifestCommand>),
-    /// Celo-aware v1 → v2 storage migration (skips the upstream stage-reset that would
-    /// force a pipeline rebuild over the dummy pre-migration blocks).
-    #[command(name = CELO_MIGRATE_V2)]
-    CeloMigrateV2(Box<CeloMigrateV2Command>),
     /// Manage storage of historical proofs in expanded trie db in fault proof window.
     #[command(name = PROOFS)]
     Proofs(Box<op_proofs::Command<CeloChainSpecParser>>),
@@ -170,7 +154,6 @@ impl CeloCommand {
             Self::ReExecute(command) => command.chain_spec(),
             Self::Download(command) => command.chain_spec(),
             Self::SnapshotManifest(_) => None,
-            Self::CeloMigrateV2(_) => None,
             Self::Proofs(command) => command.chain_spec(),
         }
     }
@@ -580,10 +563,6 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
         // Snapshot manifest generation is synchronous: it reconciles lagging migrated-chain
         // stage checkpoints (MDBX read-write), then tars static files. No runtime needed.
         CeloCommand::SnapshotManifest(cmd) => cmd.execute(),
-        CeloCommand::CeloMigrateV2(cmd) => {
-            let runtime = runner.runtime();
-            runner.run_blocking_until_ctrl_c(cmd.execute(runtime))
-        }
         CeloCommand::Proofs(cmd) => {
             let runtime = runner.runtime();
             runner.run_blocking_until_ctrl_c(cmd.execute::<CeloNode>(runtime))

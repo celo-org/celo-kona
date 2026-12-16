@@ -263,31 +263,18 @@ impl ImportCeloStateCommand {
 ///
 /// # Why this exists
 ///
-/// `EnvironmentArgs::init` ends with two side effects that break Celo's offline
-/// migration tools — `import-celo-state` and `celo-migrate-v2`:
-///
-/// 1. `init_genesis_with_settings` writes the chainspec genesis alloc into `PlainAccountState` /
-///    `PlainStorageState` / `HashedAccounts` / `HashedStorages` / history / trie. For Celo Mainnet
-///    the alloc includes one storage slot on the Registry at
-///    `0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103`, which collides with the
-///    L1 dump's value for that same slot and causes `HashBuilder::add_leaf` to panic with `key ==
-///    self.key`.
-///
-/// 2. `create_provider_factory`'s static-file/database consistency check is destructive: it asserts
-///    (`assert_ne!(unwind_target, PipelineTarget::Unwind(0), …)`) when the only safe heal would be
-///    a full unwind to block 0. A freshly imported Celo datadir has SenderRecovery's stage
-///    checkpoint at the migration block (31,056,500) but an empty `TransactionSenders` static-file
-///    segment, so the check picks an unwind-to-zero target and the assertion fires — even though
-///    `celo-migrate-v2` knows about that inconsistency and will fix it via
-///    `seed_transaction_senders`.
+/// `init_genesis_with_settings` writes the chainspec genesis alloc into `PlainAccountState` /
+/// `PlainStorageState` / `HashedAccounts` / `HashedStorages` / history / trie. For Celo Mainnet
+/// the alloc includes one storage slot on the Registry at
+/// `0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103`, which collides with the
+/// L1 dump's value for that same slot and causes `HashBuilder::add_leaf` to panic with `key ==
+/// self.key`.
 ///
 /// This helper inlines `EnvironmentArgs::init`'s setup (resolve paths, load `Config`,
-/// open MDBX / static files / RocksDB, build the `ProviderFactory`) and stops before
-/// either of those two side effects runs. Callers are responsible for any post-open
-/// initialization (e.g. `import-celo-state` writes the genesis header and stage
-/// checkpoints itself; `celo-migrate-v2` writes nothing because the datadir already has
-/// them).
-pub(crate) fn open_env_skip_init_and_consistency_check(
+/// open MDBX / static files / RocksDB, build the `ProviderFactory`) and stops before the
+/// consistency check, which has nothing to check in the empty datadir the import requires, and
+/// the genesis init. The caller writes the genesis header and stage checkpoints itself.
+fn open_env_skip_init_and_consistency_check(
     args: EnvironmentArgs<CeloChainSpecParser>,
     runtime: reth_tasks::Runtime,
 ) -> eyre::Result<Environment<OpNode>> {

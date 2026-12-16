@@ -81,8 +81,8 @@ cargo build --release -p celo-reth --bin celo-reth
 A bare `cargo build` builds the three fault-proof binaries instead: they are the workspace's
 `default-members`.
 
-On top of the op-reth command set, `celo-reth` adds `import-celo-state` and overrides `download`,
-`snapshot-manifest` and `celo-migrate-v2`. All four exist because Celo Mainnet migrated from an L1:
+On top of the op-reth command set, `celo-reth` adds `import-celo-state` and overrides `download`
+and `snapshot-manifest`. All three exist because Celo Mainnet migrated from an L1:
 blocks below the migration height are header-only placeholders, so any upstream path that rebuilds
 an index from block 1 has to be taught where the real history starts. Run `celo-reth --help` for
 the full set.

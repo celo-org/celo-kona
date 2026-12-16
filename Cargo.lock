@@ -2548,7 +2548,6 @@ dependencies = [
  "reth-rpc-server-types",
  "reth-rpc-traits",
  "reth-stages-types",
- "reth-static-file",
  "reth-static-file-types",
  "reth-storage-api",
  "reth-storage-errors",

@@ -20,9 +20,7 @@
 //!
 //! Since the snapshot's data (and the shipped RocksDB tx-lookup index) is already complete through
 //! the snapshot block, advancing any lagging `MIGRATED_CHAIN_STAGES` checkpoint to that block is
-//! correct and makes the published snapshot bootable. This mirrors the reasoning in
-//! [`crate::celo_migrate_v2`], which likewise refuses to reset these stages to `0` on a migrated
-//! datadir.
+//! correct and makes the published snapshot bootable.
 
 use clap::Parser;
 use eyre::{Result, WrapErr};
@@ -38,7 +36,7 @@ use crate::state_import::CELO_MAINNET_CHAIN_ID;
 /// Pipeline stages that consume transaction bodies (or trie state derived from them) and therefore
 /// cannot be rebuilt over Celo's header-only pre-migration placeholder blocks. If any is shipped
 /// behind the snapshot block, a from-snapshot pipeline run rebuilds it from block 1 and fails with
-/// `BlockBodyIndicesNotFound(1)`. Matches the set protected by [`crate::celo_migrate_v2`].
+/// `BlockBodyIndicesNotFound(1)`.
 const MIGRATED_CHAIN_STAGES: [StageId; 6] = [
     StageId::SenderRecovery,
     StageId::TransactionLookup,
