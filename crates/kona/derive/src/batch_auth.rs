@@ -60,19 +60,15 @@ pub struct BatchAuthConfig {
     pub authenticator_address: Address,
     /// Activation timestamp (L2) for the Espresso event-only batch authorization hardfork.
     ///
-    /// The fork is conceptually an L2-timestamp hardfork, but the per-L1-block decisions made at
-    /// the data source layer are gated on the L1 origin time of the block being scanned —
-    /// mirroring the upstream `ecotoneTime` precedent. There are two such decisions, on
-    /// different boundaries: calldata-only DA from activation ([`Self::is_active`]) and
-    /// event-only batch authorization after the grace window ([`Self::is_enforced`]).
+    /// The fork is conceptually an L2-timestamp hardfork, but the per-L1-block decision made at
+    /// the data source layer is gated on the L1 origin time of the block being scanned (see
+    /// [`Self::is_enforced`]) — mirroring the upstream `ecotoneTime` precedent.
     pub espresso_time: u64,
 }
 
 impl BatchAuthConfig {
     /// Returns true once the Espresso fork is active at the given L1 origin time:
-    /// `l1_origin_time >= espresso_time`. From activation onward — including the
-    /// auth-enforcement grace window — batch data is calldata-only: blob batch
-    /// transactions are dropped by the data source (celo-org/optimism#482).
+    /// `l1_origin_time >= espresso_time`.
     ///
     /// Mirrors op-node's `rollup.Config.IsEspresso`; must stay in lockstep with it.
     pub const fn is_active(&self, l1_origin_time: u64) -> bool {
@@ -110,9 +106,6 @@ pub fn compute_calldata_batch_hash(data: &[u8]) -> B256 {
 
 /// Computes `keccak256(concat(blob_hashes))`, the same commitment for a blob batch, agreed
 /// off-chain as above.
-///
-/// Reachable only pre-Espresso: from activation [`crate::CeloBlobSource`] drops blob batches
-/// before hashing them.
 pub fn compute_blob_batch_hash(blob_hashes: &[B256]) -> B256 {
     let mut concatenated = Vec::with_capacity(32 * blob_hashes.len());
     for hash in blob_hashes {
@@ -424,6 +417,18 @@ mod tests {
         expected_input.extend_from_slice(h1.as_slice());
         expected_input.extend_from_slice(h2.as_slice());
         assert_eq!(hash, keccak256(&expected_input));
+    }
+
+    #[test]
+    fn test_compute_blob_batch_hash_vector() {
+        // Pinned commitment for two versioned hashes. op-node's TestComputeBlobBatchHashVector
+        // pins the same value, so both clients derive the same commitment for a blob batch.
+        let h1 = b256!("0100000000000000000000000000000000000000000000000000000000000001");
+        let h2 = b256!("0100000000000000000000000000000000000000000000000000000000000002");
+        assert_eq!(
+            compute_blob_batch_hash(&[h1, h2]),
+            b256!("f1d9d2256e130f31f05b03d122e1285cf54333833da249d21f23a9aabb824965")
+        );
     }
 
     #[test]
