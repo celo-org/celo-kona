@@ -273,20 +273,20 @@ async fn run(cli: ExecutionVerifierCommand, cancel_token: CancellationToken) -> 
         // verify_block_range completes  => full capacity
         let verify_new_heads_concurrency = Arc::new(AtomicUsize::new(1));
 
-        // Used to communicate the first head block so that we can set the end of the block range.
-        let (first_head_tx, mut first_head_rx) = mpsc::channel(1);
-        handles.spawn(verify_new_heads(
-            provider.clone(),
-            rollup_config.clone(),
-            subscription,
-            cancel_token.clone(),
-            Some(first_head_tx.clone()),
-            metrics.clone(),
-            tracker.clone(),
-            verify_new_heads_concurrency.clone(),
-        ));
-        let first_head_block =
-            first_head_rx.recv().await.ok_or_else(|| anyhow::anyhow!("Channel closed"))?;
+        // The first head sets the end of the block range.
+        let first_head_block = spawn_until_first_head(&mut handles, |first_head_tx| {
+            verify_new_heads(
+                provider.clone(),
+                rollup_config.clone(),
+                subscription,
+                cancel_token.clone(),
+                Some(first_head_tx),
+                metrics.clone(),
+                tracker.clone(),
+                verify_new_heads_concurrency.clone(),
+            )
+        })
+        .await?;
         let end = first_head_block - 1;
         let concurrency_handle = verify_new_heads_concurrency.clone();
         handles.spawn({
@@ -384,6 +384,24 @@ fn finish_backfill(
     Ok(())
 }
 
+/// Spawns `follow_heads` and waits for the first head it sends.
+///
+/// `follow_heads` must own the only sender: that is how its exit ends the wait.
+async fn spawn_until_first_head<F>(
+    handles: &mut JoinSet<Result<()>>,
+    follow_heads: impl FnOnce(mpsc::Sender<u64>) -> F,
+) -> Result<u64>
+where
+    F: Future<Output = Result<()>> + Send + 'static,
+{
+    let (first_head_tx, mut first_head_rx) = mpsc::channel(1);
+    handles.spawn(follow_heads(first_head_tx));
+    first_head_rx
+        .recv()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("New-heads subscription ended before the first head"))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn verify_new_heads(
     provider: Arc<RootProvider<Ethereum>>,
@@ -451,6 +469,7 @@ async fn verify_new_heads(
         last_verified_height = Some(num);
     }
 
+    anyhow::ensure!(cancel_token.is_cancelled(), "New-heads subscription ended");
     Ok(())
 }
 
@@ -673,6 +692,47 @@ mod tests {
         assert_eq!(head_concurrency.load(std::sync::atomic::Ordering::Relaxed), 25);
         assert!(!cancel.is_cancelled());
         assert_eq!(tracker.lock().highest_verified_block(), None);
+    }
+
+    /// A closed subscription must fail the process, so a supervisor restarts it.
+    #[tokio::test]
+    async fn ended_head_subscription_is_an_error_unless_cancelled() {
+        let follow_closed_subscription = |cancel_token, first_head_tx| {
+            let (_, rx) = tokio::sync::broadcast::channel(1);
+            let subscription =
+                alloy_pubsub::RawSubscription { rx, local_id: Default::default() }.into_typed();
+            let provider = ProviderBuilder::new()
+                .connect_mocked_client(alloy_transport::mock::Asserter::new())
+                .root()
+                .clone();
+            verify_new_heads(
+                Arc::new(provider),
+                ROLLUP_CONFIGS.get(&42220).unwrap().clone(),
+                subscription,
+                cancel_token,
+                first_head_tx,
+                Arc::new(Mutex::new(Metrics::new(None))),
+                Arc::new(Mutex::new(VerifiedBlockTracker::new(None))),
+                Arc::new(AtomicUsize::new(1)),
+            )
+        };
+
+        let cancel = CancellationToken::new();
+        let err = follow_closed_subscription(cancel.clone(), None).await.unwrap_err();
+        assert!(err.to_string().contains("subscription ended"), "unexpected: {err}");
+
+        let mut handles = JoinSet::new();
+        let first_head = spawn_until_first_head(&mut handles, |first_head_tx| {
+            follow_closed_subscription(cancel.clone(), Some(first_head_tx))
+        });
+        let err = tokio::time::timeout(Duration::from_secs(5), first_head)
+            .await
+            .expect("waiting for the first head hung")
+            .unwrap_err();
+        assert!(err.to_string().contains("before the first head"), "unexpected: {err}");
+
+        cancel.cancel();
+        follow_closed_subscription(cancel, None).await.expect("cancellation is a clean exit");
     }
 
     #[test]
