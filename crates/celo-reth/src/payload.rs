@@ -4,12 +4,13 @@
 //! <https://specs.celo.org/fee_abstraction.html#block-space-limits-per-fee-abstraction-token>.
 //!
 //! Each non-native fee currency is limited to a configurable fraction of the block gas limit.
-//! Native CELO transactions are unrestricted.
+//! Native CELO transactions are unrestricted. A transaction is admitted if its gas limit fits the
+//! currency's remaining space, and is charged the gas it used.
 //!
 //! The same filter also drops transactions paying a blocklisted fee currency, and transactions
 //! priced below the block's base fee.
 
-use crate::pool::CeloPoolTx;
+use crate::{payload_metrics::committed_gas, pool::CeloPoolTx};
 use alloy_celo_evm::blocklist::FeeCurrencyBlocklist;
 use alloy_consensus::{Transaction, Typed2718};
 use alloy_primitives::Address;
@@ -214,13 +215,15 @@ impl OpPayloadTransactions<CeloPoolTx> for CeloPayloadTransactions {
 // CeloFeeCurrencyFilter — PayloadTransactions wrapper
 // ---------------------------------------------------------------------------
 
-/// Gas reservation for the most recently yielded fee-currency transaction.
+/// The most recently yielded fee-currency transaction, not yet charged to its currency.
+///
+/// The builder executes at most this transaction before asking for the next one, so the gas
+/// committed in between is the gas it used: zero if it was skipped or rejected.
 #[derive(Debug, Clone, Copy)]
 struct PendingFeeCurrencyCharge {
-    sender: Address,
-    nonce: u64,
     fee_currency: Address,
-    gas_limit: u64,
+    /// [`committed_gas`] when the transaction was yielded.
+    committed_gas_before: u64,
 }
 
 /// Wraps a [`PayloadTransactions`] iterator and enforces per-fee-currency gas limits.
@@ -240,8 +243,8 @@ struct CeloFeeCurrencyFilter<I> {
     base_fee: u64,
     /// Cumulative gas used per fee currency address.
     gas_used_per_currency: HashMap<Address, u64>,
-    /// Gas reservation for the most recently yielded fee-currency transaction. A matching
-    /// `mark_invalid` rolls it back; otherwise a following `next` call leaves it committed.
+    /// Charge for the most recently yielded fee-currency transaction, settled by the following
+    /// `next` call.
     pending_charge: Option<PendingFeeCurrencyCharge>,
 }
 
@@ -252,10 +255,15 @@ where
     type Transaction = CeloPoolTx;
 
     fn next(&mut self, ctx: ()) -> Option<Self::Transaction> {
-        // Continuing iteration drops the rollback handle and leaves the reservation counted. This
-        // normally follows inclusion, but upstream's nonce-too-low path also continues without
-        // calling mark_invalid, leaving a conservative reservation for this payload attempt.
-        self.pending_charge = None;
+        if let Some(charge) = self.pending_charge.take() {
+            let committed = committed_gas();
+            debug_assert!(
+                committed >= charge.committed_gas_before,
+                "committed gas went backwards: the filter must run on the builder's thread"
+            );
+            *self.gas_used_per_currency.entry(charge.fee_currency).or_insert(0) +=
+                committed.saturating_sub(charge.committed_gas_before);
+        }
 
         loop {
             let tx = self.inner.next(ctx)?;
@@ -321,13 +329,9 @@ where
                     self.inner.mark_invalid(tx.sender(), tx.nonce());
                     continue;
                 }
-                // Track gas usage for this currency
-                *self.gas_used_per_currency.entry(fc).or_insert(0) += tx.gas_limit();
                 self.pending_charge = Some(PendingFeeCurrencyCharge {
-                    sender: tx.sender(),
-                    nonce: tx.nonce(),
                     fee_currency: fc,
-                    gas_limit: tx.gas_limit(),
+                    committed_gas_before: committed_gas(),
                 });
             }
             // Native CELO (fee_currency = None): no limit applied
@@ -337,18 +341,6 @@ where
     }
 
     fn mark_invalid(&mut self, sender: Address, nonce: u64) {
-        if let Some(charge) =
-            self.pending_charge.take_if(|charge| charge.sender == sender && charge.nonce == nonce) &&
-            let std::collections::hash_map::Entry::Occupied(mut entry) =
-                self.gas_used_per_currency.entry(charge.fee_currency)
-        {
-            let remaining = entry.get().saturating_sub(charge.gas_limit);
-            if remaining == 0 {
-                entry.remove();
-            } else {
-                *entry.get_mut() = remaining;
-            }
-        }
         self.inner.mark_invalid(sender, nonce);
     }
 }
@@ -551,7 +543,10 @@ mod tests {
     // CeloFeeCurrencyFilter tests
     // -----------------------------------------------------------------------
 
-    use crate::pool::{CeloPoolTx, ExchangeRate};
+    use crate::{
+        payload_metrics::record_committed_gas,
+        pool::{CeloPoolTx, ExchangeRate},
+    };
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use reth_transaction_pool::PoolTransaction;
 
@@ -712,8 +707,10 @@ mod tests {
         // First two should pass (different currencies)
         let tx1 = filter.next(()).unwrap();
         assert_eq!(tx1.fee_currency(), Some(fc_a));
+        record_committed_gas(10_000_000);
         let tx2 = filter.next(()).unwrap();
         assert_eq!(tx2.fee_currency(), Some(fc_b));
+        record_committed_gas(10_000_000);
         // Third should be skipped (fc_a exceeded)
         assert!(filter.next(()).is_none());
     }
@@ -788,6 +785,7 @@ mod tests {
 
         let tx1 = filter.next(()).expect("sender_a tx should pass");
         assert_eq!(tx1.fee_currency(), Some(fc));
+        record_committed_gas(10_000_000);
         // sender_b's tx is skipped (cumulative 10M + 8M = 18M > 15M)
         assert!(filter.next(()).is_none(), "sender_b tx should be skipped");
     }
@@ -824,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_rolls_back_rejected_fee_currency_charge() {
+    fn filter_drops_rejected_fee_currency_charge() {
         let sender_a = Address::with_last_byte(1);
         let sender_b = Address::with_last_byte(2);
         let fc = fc_addr(10);
@@ -847,22 +845,22 @@ mod tests {
         let rejected = filter.next(()).expect("first tx should fit");
         filter.mark_invalid(rejected.sender(), rejected.nonce());
 
-        let next = filter.next(()).expect("rejected tx should release its 10M reservation");
+        let next = filter.next(()).expect("rejected tx must not be charged");
         assert_eq!(next.sender(), sender_b);
         assert_eq!(next.fee_currency(), Some(fc));
     }
 
     #[test]
-    fn filter_mismatched_invalidation_keeps_fee_currency_charge() {
+    fn filter_charges_gas_used_not_gas_limit() {
+        // Cap: 0.5 * 30M = 15M. Charging A's 15M gas limit would leave no room for B.
         let sender_a = Address::with_last_byte(1);
         let sender_b = Address::with_last_byte(2);
-        let unrelated_sender = Address::with_last_byte(3);
         let fc = fc_addr(10);
         let mut filter = CeloFeeCurrencyFilter {
             inner: VecPayloadTransactions {
                 txs: vec![
-                    make_test_tx(Some(fc), 10_000_000, sender_a),
-                    make_test_tx(Some(fc), 8_000_000, sender_b),
+                    make_test_tx(Some(fc), 15_000_000, sender_a),
+                    make_test_tx(Some(fc), 14_000_000, sender_b),
                 ],
                 invalid: vec![],
             },
@@ -875,25 +873,23 @@ mod tests {
         };
 
         assert_eq!(filter.next(()).unwrap().sender(), sender_a);
-        filter.mark_invalid(unrelated_sender, 0);
-
-        assert!(
-            filter.next(()).is_none(),
-            "unrelated invalidation must not release sender A's gas"
-        );
-        assert_eq!(filter.inner.invalid.last(), Some(&(sender_b, 0)));
+        record_committed_gas(71_000);
+        assert_eq!(filter.next(()).unwrap().sender(), sender_b);
+        assert_eq!(filter.gas_used_per_currency.get(&fc).copied(), Some(71_000));
     }
 
     #[test]
-    fn filter_continued_iteration_commits_fee_currency_charge() {
-        let sender_a = Address::with_last_byte(1);
-        let sender_b = Address::with_last_byte(2);
+    fn filter_does_not_charge_native_gas_to_a_fee_currency() {
+        let fc_sender = Address::with_last_byte(1);
+        let native_sender = Address::with_last_byte(2);
         let fc = fc_addr(10);
         let mut filter = CeloFeeCurrencyFilter {
             inner: VecPayloadTransactions {
                 txs: vec![
-                    make_test_tx(Some(fc), 10_000_000, sender_a),
-                    make_test_tx(Some(fc), 8_000_000, sender_b),
+                    make_test_tx(Some(fc), 1_000_000, fc_sender),
+                    make_test_tx(None, 10_000_000, native_sender),
+                    // Fits exactly if only the first tx's gas was charged to `fc`.
+                    make_test_tx(Some(fc), 15_000_000 - 71_000, fc_sender),
                 ],
                 invalid: vec![],
             },
@@ -905,8 +901,12 @@ mod tests {
             pending_charge: None,
         };
 
-        assert_eq!(filter.next(()).unwrap().sender(), sender_a);
-        assert!(filter.next(()).is_none(), "continuing iteration commits sender A's reservation");
+        assert_eq!(filter.next(()).unwrap().sender(), fc_sender);
+        record_committed_gas(71_000);
+        assert_eq!(filter.next(()).unwrap().sender(), native_sender);
+        record_committed_gas(10_000_000);
+        assert_eq!(filter.next(()).unwrap().sender(), fc_sender);
+        assert_eq!(filter.gas_used_per_currency.get(&fc).copied(), Some(71_000));
     }
 
     #[test]
@@ -1079,8 +1079,8 @@ mod tests {
     }
 
     #[test]
-    fn filter_leaves_no_gas_reservation_for_an_underpriced_cip64_tx() {
-        // The fee currency's cap is 0.5 * 30M = 15M, so a leaked reservation from the dropped
+    fn filter_does_not_charge_an_underpriced_cip64_tx() {
+        // The fee currency's cap is 0.5 * 30M = 15M, so a charge for the dropped
         // 15M tx would push the second one over it.
         let underpriced_sender = Address::with_last_byte(1);
         let priced_sender = Address::with_last_byte(2);
@@ -1109,9 +1109,11 @@ mod tests {
 
         let yielded = filter.next(()).expect("the well-priced tx must still fit the cap");
         assert_eq!(yielded.sender(), priced_sender);
+        record_committed_gas(1_000_000);
+        assert!(filter.next(()).is_none());
         assert_eq!(
             filter.gas_used_per_currency.get(&fc).copied(),
-            Some(15_000_000),
+            Some(1_000_000),
             "only the yielded tx may be charged against the currency's cap"
         );
         assert_eq!(filter.inner.invalid, vec![(underpriced_sender, 0)]);
