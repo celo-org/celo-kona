@@ -153,6 +153,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn waits_for_a_gap_of_max_gap() {
+        let polls = Cell::new(0);
+        let latest = || {
+            polls.set(polls.get() + 1);
+            Some(if polls.get() == 1 { 0 } else { MAX_GAP })
+        };
+        assert!(wait_for_store(MAX_GAP, latest).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepts_the_store_on_the_last_poll() {
+        let start = Instant::now();
+        let latest = || Some(if start.elapsed() < MAX_WAIT { 5 } else { 10 });
+        assert!(wait_for_store(10, latest).await);
+        assert_eq!(start.elapsed(), MAX_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn gives_up_after_max_wait() {
         let start = Instant::now();
         assert!(!wait_for_store(10, || Some(5)).await);
