@@ -256,8 +256,13 @@ where
 
     fn next(&mut self, ctx: ()) -> Option<Self::Transaction> {
         if let Some(charge) = self.pending_charge.take() {
+            let committed = committed_gas();
+            debug_assert!(
+                committed >= charge.committed_gas_before,
+                "committed gas went backwards: the filter must run on the builder's thread"
+            );
             *self.gas_used_per_currency.entry(charge.fee_currency).or_insert(0) +=
-                committed_gas() - charge.committed_gas_before;
+                committed.saturating_sub(charge.committed_gas_before);
         }
 
         loop {
