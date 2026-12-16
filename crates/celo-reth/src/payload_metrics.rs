@@ -1,4 +1,7 @@
 //! Sequencing payload-builder observability.
+//!
+//! Not only metrics: the per-currency block space caps in [`crate::payload`] read the gas this
+//! module's block-builder wrapper counts.
 
 use alloy_evm::block::CommitChanges;
 use alloy_primitives::B256;
