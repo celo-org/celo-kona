@@ -874,6 +874,37 @@ mod tests {
     }
 
     #[test]
+    fn filter_does_not_charge_native_gas_to_a_fee_currency() {
+        let fc_sender = Address::with_last_byte(1);
+        let native_sender = Address::with_last_byte(2);
+        let fc = fc_addr(10);
+        let mut filter = CeloFeeCurrencyFilter {
+            inner: VecPayloadTransactions {
+                txs: vec![
+                    make_test_tx(Some(fc), 1_000_000, fc_sender),
+                    make_test_tx(None, 10_000_000, native_sender),
+                    // Fits exactly if only the first tx's gas was charged to `fc`.
+                    make_test_tx(Some(fc), 15_000_000 - 71_000, fc_sender),
+                ],
+                invalid: vec![],
+            },
+            limits: FeeCurrencyLimits::default(),
+            blocklist: FeeCurrencyBlocklist::default(),
+            block_gas_limit: 30_000_000,
+            base_fee: 0,
+            gas_used_per_currency: HashMap::new(),
+            pending_charge: None,
+        };
+
+        assert_eq!(filter.next(()).unwrap().sender(), fc_sender);
+        record_committed_gas(71_000);
+        assert_eq!(filter.next(()).unwrap().sender(), native_sender);
+        record_committed_gas(10_000_000);
+        assert_eq!(filter.next(()).unwrap().sender(), fc_sender);
+        assert_eq!(filter.gas_used_per_currency.get(&fc).copied(), Some(71_000));
+    }
+
+    #[test]
     fn filter_native_rejection_does_not_change_fee_currency_charge() {
         let native_sender = Address::with_last_byte(1);
         let fee_currency_sender = Address::with_last_byte(2);
