@@ -2486,6 +2486,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
+ "alloy-serde",
  "alloy-sol-types",
  "bytes",
  "celo-alloy-consensus",
