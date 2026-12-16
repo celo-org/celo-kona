@@ -570,8 +570,6 @@ where
 // Fee-currency-aware gas price RPCs
 // ---------------------------------------------------------------------------
 
-/// Type alias for CeloBlock in RPC context.
-type CeloRpcBlock = alloy_rpc_types_eth::Block<CeloRpcTransaction, alloy_rpc_types_eth::Header>;
 /// A block and its receipts, as held by the Eth API cache.
 type CeloBlockAndReceipts = (Arc<RecoveredBlock<CeloBlock>>, Arc<Vec<CeloReceipt>>);
 /// Type-erased async closure.
@@ -612,7 +610,8 @@ pub struct CeloFeeApi {
             > + Send
             + Sync,
     >,
-    block_by_number: AsyncFn<alloy_rpc_types_eth::BlockNumberOrTag, Option<CeloRpcBlock>>,
+    header_by_number:
+        AsyncFn<alloy_rpc_types_eth::BlockNumberOrTag, Option<alloy_rpc_types_eth::Header>>,
     block_and_receipts: AsyncFn<alloy_eips::BlockId, Option<CeloBlockAndReceipts>>,
     send_transaction: AsyncFn<CeloTransactionRequest, alloy_primitives::B256>,
     sign_transaction_rpc: AsyncFn<CeloTransactionRequest, Bytes>,
@@ -730,9 +729,9 @@ impl CeloFeeApi {
         // the caller provided it (always in FC units for CIP-64) or we just
         // converted it above.
         if request.as_ref().max_fee_per_gas.is_none() {
-            let block =
-                (self.block_by_number)(alloy_rpc_types_eth::BlockNumberOrTag::Latest).await?;
-            let native_base_fee = block.and_then(|b| b.header.base_fee_per_gas).unwrap_or_default();
+            let header =
+                (self.header_by_number)(alloy_rpc_types_eth::BlockNumberOrTag::Latest).await?;
+            let native_base_fee = header.and_then(|h| h.base_fee_per_gas).unwrap_or_default();
             let base_fee_fc = scale_to_fc(NativeU256::new(U256::from(native_base_fee)), rate)
                 .ok_or_else(|| rate_overflow_error("maxFeePerGas default"))?;
             let tip_fc =
@@ -1165,11 +1164,11 @@ where
                 })
             })
         },
-        block_by_number: {
+        header_by_number: {
             let ea = ea.clone();
             Box::new(move |block_num| {
                 let ea = ea.clone();
-                Box::pin(async move { EthApiServer::block_by_number(&*ea, block_num, true).await })
+                Box::pin(async move { EthApiServer::header_by_number(&*ea, block_num).await })
             })
         },
         block_and_receipts: {
@@ -2026,7 +2025,7 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
             block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2069,7 +2068,7 @@ mod tests {
         //           max_fee = 2 * (25 Gwei * 2 [rate]) + (1 Gwei * 2 [rate]) = 102 Gwei
         //           (op-geth setLondonFeeDefaults gives 2x base-fee headroom + tip).
         //
-        // Note: block_by_number returns None → base_fee defaults to 0, so
+        // Note: header_by_number returns None → base_fee defaults to 0, so
         // max_fee = 0 + tip_fc. To test the base fee path properly we need
         // a mock block. Use the gas_price oracle as a proxy: the gas price
         // module returns 25 Gwei (which IS base_fee + tip in reth), so we
@@ -2094,16 +2093,15 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(move |_| {
-                // Return a mock block with the native base fee.
+            header_by_number: Box::new(move |_| {
+                // Return a mock header with the native base fee.
                 let inner_header = alloy_consensus::Header {
                     base_fee_per_gas: Some(base_fee_native),
                     ..Default::default()
                 };
                 let header =
                     alloy_rpc_types_eth::Header { inner: inner_header, ..Default::default() };
-                let block = alloy_rpc_types_eth::Block { header, ..Default::default() };
-                Box::pin(async move { Ok(Some(block)) })
+                Box::pin(async move { Ok(Some(header)) })
             }),
             block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2221,7 +2219,7 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
             block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2437,7 +2435,7 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
             block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2501,7 +2499,7 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
             block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2608,7 +2606,9 @@ mod tests {
                     })
                 })
             }),
-            block_by_number: Box::new(|_| panic!("eth_feeHistory must not build RPC blocks")),
+            header_by_number: Box::new(|_| {
+                panic!("eth_feeHistory reads headers with their blocks")
+            }),
             block_and_receipts: Box::new(move |block_id| {
                 let number = block_id.as_u64().expect("the override fetches blocks by number");
                 let (transactions, base_fees): (Vec<_>, Vec<_>) =
