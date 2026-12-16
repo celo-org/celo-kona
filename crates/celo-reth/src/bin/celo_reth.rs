@@ -265,8 +265,12 @@ pub struct CeloArgs {
     /// Format: `address=fraction,address=fraction,...`
     /// Example: `0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,
     /// 0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73=0.5`
-    #[arg(long = "celo.feecurrency.limits", value_name = "LIMITS")]
-    pub fee_currency_limits: Option<String>,
+    #[arg(
+        long = "celo.feecurrency.limits",
+        value_name = "LIMITS",
+        value_parser = FeeCurrencyLimits::parse_limits,
+    )]
+    pub fee_currency_limits: Option<HashMap<Address, f64>>,
 
     /// Default block space fraction for fee currencies not listed in `--celo.feecurrency.limits`.
     ///
@@ -396,27 +400,22 @@ fn main() {
 
             let rollup_args = celo_args.rollup;
 
-            // Parse fee currency limits from CLI args.
             // If no explicit limits are provided, fall back to the chain's
             // built-in defaults (mainnet and Celo Sepolia; empty elsewhere).
             let chain_id = builder.config().chain.chain().id();
-            let limits = celo_args.fee_currency_limits.as_deref().map_or_else(
-                || FeeCurrencyLimits::defaults_for_chain(chain_id),
-                FeeCurrencyLimits::parse_limits,
-            );
+            let has_explicit_limits = celo_args.fee_currency_limits.is_some();
+            let limits = celo_args
+                .fee_currency_limits
+                .unwrap_or_else(|| FeeCurrencyLimits::defaults_for_chain(chain_id));
             let fee_currency_limits =
                 FeeCurrencyLimits { limits, default_limit: celo_args.fee_currency_default };
 
             // A registered currency missing from this map takes `default_limit` with no other
             // signal, and a key that names no registered currency is inert. Both are easy to
             // cause: `--celo.feecurrency.limits` replaces the chain defaults rather than merging
-            // into them, and drops malformed entries silently. Log the resolved map so the
-            // operator can see what actually took effect.
-            let limits_source = if celo_args.fee_currency_limits.is_some() {
-                "--celo.feecurrency.limits"
-            } else {
-                "chain defaults"
-            };
+            // into them. Log the resolved map so the operator can see what actually took effect.
+            let limits_source =
+                if has_explicit_limits { "--celo.feecurrency.limits" } else { "chain defaults" };
             info!(
                 target: "celo::payload",
                 chain_id,
@@ -802,6 +801,7 @@ fn spawn_proofs_db_metrics<S>(
 mod tests {
     use super::*;
     use clap::Args as _;
+    use reth_optimism_cli::commands::Commands;
 
     #[test]
     fn test_builder_state_root_wait_accepts_duration_override() {
@@ -851,7 +851,7 @@ mod tests {
         assert_eq!(addrs.len(), 5);
         assert!(addrs.windows(2).all(|w| w[0] < w[1]), "not sorted by address: {rendered}");
 
-        assert_eq!(FeeCurrencyLimits::parse_limits(&rendered), limits);
+        assert_eq!(FeeCurrencyLimits::parse_limits(&rendered).unwrap(), limits);
     }
 
     /// `proofs unwind` decodes block bodies, so it must dispatch against `CeloNode`. If the Celo
@@ -887,6 +887,22 @@ mod tests {
         let err = parse_upstream_cli(&argv(&["celo-reth", "node", "--minimal"]))
             .expect_err("--minimal must be rejected");
         assert!(err.to_string().contains("--minimal is not supported"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn fee_currency_limits_are_validated_at_startup() {
+        let parse = |limits| {
+            parse_upstream_cli(&argv(&["celo-reth", "node", "--celo.feecurrency.limits", limits]))
+        };
+        let valid = "0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,\
+                     0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73=0.5";
+        let Commands::Node(node) = parse(valid).expect("valid limits must parse").command else {
+            panic!("expected the node command");
+        };
+        assert_eq!(node.ext.fee_currency_limits.unwrap().len(), 2);
+
+        let err = parse("0xINVALID=0.5").expect_err("a malformed entry must be rejected");
+        assert!(err.to_string().contains("0xINVALID=0.5"), "unexpected error: {err}");
     }
 
     #[test]
