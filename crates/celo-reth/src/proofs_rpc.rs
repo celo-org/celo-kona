@@ -9,7 +9,7 @@ use jsonrpsee_types::error::ErrorObject;
 use reth_optimism_rpc::eth::proofs::{EthApiExt, EthApiOverrideServer};
 use reth_optimism_trie::{OpProofsStorage, OpProofsStore, api::OpProofsProviderRO};
 use reth_rpc_eth_api::helpers::FullEthApi;
-use reth_storage_api::{BlockHashReader, BlockIdReader};
+use reth_storage_api::BlockIdReader;
 use std::time::Duration;
 use tokio::time::Instant;
 use tracing::debug;
@@ -55,21 +55,6 @@ where
         Self { inner: EthApiExt::new(eth_api.clone(), store.clone()), eth_api, store }
     }
 
-    /// Resolves `block_id` to the number of an existing canonical block, or `None` for `pending`,
-    /// unknown blocks and non-canonical hashes.
-    fn canonical_block_number(&self, block_id: BlockId) -> Option<u64> {
-        if matches!(block_id, BlockId::Number(BlockNumberOrTag::Pending)) {
-            return None;
-        }
-        let provider = self.eth_api.provider();
-        let number = provider.block_number_for_id(block_id).ok()??;
-        let canonical_hash = provider.block_hash(number).ok()??;
-        match block_id {
-            BlockId::Hash(hash) if hash.block_hash != canonical_hash => None,
-            _ => Some(number),
-        }
-    }
-
     /// The store's latest block, or `None` if it is empty or unreadable.
     fn store_latest(&self) -> Option<u64> {
         Some(self.store.provider_ro().ok()?.get_proof_window().ok()?.latest.number)
@@ -90,8 +75,8 @@ where
         block_number: Option<BlockId>,
     ) -> RpcResult<EIP1186AccountProofResponse> {
         let mut block_id = block_number.unwrap_or_default();
-        if let Some(number) = self.canonical_block_number(block_id) {
-            block_id = pin_block_id(block_id, number);
+        if let Some((pinned, number)) = canonical_block(self.eth_api.provider(), block_id) {
+            block_id = pinned;
             if !wait_for_store(number, || self.store_latest()).await {
                 debug!(
                     target: "rpc::eth",
@@ -105,11 +90,18 @@ where
     }
 }
 
-/// Replaces a tag with the number it resolved to; hashes and numbers are kept.
-const fn pin_block_id(block_id: BlockId, number: u64) -> BlockId {
+/// Resolves `block_id` to an existing canonical block: the id with any tag replaced by the number
+/// it resolved to, and that number. `None` for `pending`, unknown blocks and non-canonical hashes.
+fn canonical_block(provider: &impl BlockIdReader, block_id: BlockId) -> Option<(BlockId, u64)> {
+    if matches!(block_id, BlockId::Number(BlockNumberOrTag::Pending)) {
+        return None;
+    }
+    let number = provider.block_number_for_id(block_id).ok()??;
+    let canonical_hash = provider.block_hash(number).ok()??;
     match block_id {
-        BlockId::Hash(_) => block_id,
-        BlockId::Number(_) => BlockId::number(number),
+        BlockId::Hash(hash) if hash.block_hash != canonical_hash => None,
+        BlockId::Hash(_) => Some((block_id, number)),
+        BlockId::Number(_) => Some((BlockId::number(number), number)),
     }
 }
 
@@ -133,7 +125,11 @@ async fn wait_for_store(target: u64, mut store_latest: impl FnMut() -> Option<u6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy_consensus::Header;
+    use alloy_eips::BlockNumHash;
     use alloy_primitives::B256;
+    use reth_provider::test_utils::MockEthProvider;
+    use reth_storage_api::BlockHashReader;
     use std::cell::Cell;
 
     #[tokio::test(start_paused = true)]
@@ -172,12 +168,46 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
+    /// Canonical headers `0..=5`, plus a second header at height 3. Returns the provider and the
+    /// hash of the height-3 header it does not treat as canonical.
+    fn chain() -> (MockEthProvider, B256) {
+        let provider = MockEthProvider::default();
+        for number in 0..=5 {
+            let header = Header { number, ..Default::default() };
+            provider.add_header(B256::with_last_byte(number as u8), header);
+        }
+        provider.add_header(B256::repeat_byte(0xff), Header { number: 3, ..Default::default() });
+        let canonical = provider.block_hash(3).unwrap().unwrap();
+        let side = if canonical == B256::repeat_byte(0xff) {
+            B256::with_last_byte(3)
+        } else {
+            B256::repeat_byte(0xff)
+        };
+        (provider, side)
+    }
+
     #[test]
     fn pins_tags_to_the_resolved_number() {
-        assert_eq!(pin_block_id(BlockId::latest(), 7), BlockId::number(7));
-        assert_eq!(pin_block_id(BlockId::safe(), 7), BlockId::number(7));
-        assert_eq!(pin_block_id(BlockId::number(7), 7), BlockId::number(7));
-        let hash = BlockId::hash(B256::repeat_byte(1));
-        assert_eq!(pin_block_id(hash, 7), hash);
+        let (provider, _) = chain();
+        assert_eq!(canonical_block(&provider, BlockId::latest()), Some((BlockId::number(5), 5)));
+        assert_eq!(canonical_block(&provider, BlockId::earliest()), Some((BlockId::number(0), 0)));
+        assert_eq!(canonical_block(&provider, BlockId::number(2)), Some((BlockId::number(2), 2)));
+    }
+
+    #[test]
+    fn keeps_canonical_hashes() {
+        let (provider, _) = chain();
+        let hash = BlockId::hash(provider.block_hash(4).unwrap().unwrap());
+        assert_eq!(canonical_block(&provider, hash), Some((hash, 4)));
+    }
+
+    #[test]
+    fn rejects_pending_unknown_and_non_canonical_blocks() {
+        let (provider, side) = chain();
+        provider.set_pending_block_num_hash(Some(BlockNumHash::new(5, B256::with_last_byte(5))));
+        assert_eq!(canonical_block(&provider, BlockId::pending()), None);
+        assert_eq!(canonical_block(&provider, BlockId::number(6)), None);
+        assert_eq!(canonical_block(&provider, BlockId::hash(B256::repeat_byte(0xee))), None);
+        assert_eq!(canonical_block(&provider, BlockId::hash(side)), None);
     }
 }
