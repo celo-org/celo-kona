@@ -29,7 +29,7 @@ use reth_cli_commands::{
     common::EnvironmentArgs,
     db,
     download::{DownloadCommand, DownloadDefaults},
-    p2p, prune, re_execute, stage,
+    init_cmd, p2p, prune, re_execute, stage,
 };
 use reth_cli_runner::CliRunner;
 use reth_cli_util::parse_duration_from_secs_or_ms;
@@ -58,6 +58,7 @@ use tracing::{info, warn};
 
 /// Subcommand name for the Celo state import.
 const IMPORT_CELO_STATE: &str = "import-celo-state";
+const INIT: &str = "init";
 const STAGE: &str = "stage";
 const DB: &str = "db";
 const P2P: &str = "p2p";
@@ -72,6 +73,7 @@ const PROOFS: &str = "proofs";
 /// against `CeloNode` instead of letting op-reth's `Cli` route it to `OpNode`.
 const CELO_SUBCOMMANDS: &[&str] = &[
     IMPORT_CELO_STATE,
+    INIT,
     STAGE,
     DB,
     P2P,
@@ -126,6 +128,9 @@ enum CeloCommand {
     /// Initialize a Celo Mainnet datadir from an L1 state dump.
     #[command(name = IMPORT_CELO_STATE)]
     ImportCeloState(Box<ImportCeloStateCommand>),
+    /// Initialize the database from a genesis file.
+    #[command(name = INIT)]
+    Init(init_cmd::InitCommand<CeloChainSpecParser>),
     /// Manipulate individual stages using Celo primitives.
     #[command(name = STAGE)]
     Stage(Box<stage::Command<CeloChainSpecParser>>),
@@ -164,6 +169,7 @@ impl CeloCommand {
     fn chain_spec(&self) -> Option<&Arc<OpChainSpec>> {
         match self {
             Self::ImportCeloState(_) => None,
+            Self::Init(command) => command.chain_spec(),
             Self::Stage(command) => command.chain_spec(),
             Self::Db(command) => command.chain_spec(),
             Self::P2P(command) => command.chain_spec(),
@@ -537,6 +543,10 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
             let runtime = runner.runtime();
             runner.run_blocking_until_ctrl_c(cmd.execute(runtime))
         }
+        CeloCommand::Init(cmd) => {
+            let runtime = runner.runtime();
+            runner.run_blocking_until_ctrl_c(cmd.execute::<CeloNode>(runtime))
+        }
         CeloCommand::Stage(cmd) => {
             runner.run_command_until_exit(|ctx| cmd.execute::<CeloNode, _>(ctx, components))
         }
@@ -852,6 +862,16 @@ mod tests {
         let matches = celo_cli_command().try_get_matches_from(&argv).expect("proofs must parse");
         let cli = CeloCli::from_arg_matches(&matches).expect("proofs must parse");
         assert!(matches!(cli.command, CeloCommand::Proofs(_)));
+    }
+
+    /// `init` unwinds an inconsistent datadir, which decodes block bodies, so it must dispatch
+    /// against `CeloNode` like `proofs`.
+    #[test]
+    fn test_init_routes_to_celo_cli() {
+        let argv = argv(&["celo-reth", "-v", "init", "--chain", "celo-sepolia"]);
+        let matches = celo_cli_command().try_get_matches_from(&argv).expect("init must parse");
+        let cli = CeloCli::from_arg_matches(&matches).expect("init must parse");
+        assert!(matches!(cli.command, CeloCommand::Init(_)));
     }
 
     #[test]
