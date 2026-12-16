@@ -11,11 +11,10 @@
 //! that rebuild-from-`0` is correct.
 //!
 //! It is **wrong for `TransactionLookup` on a migrated Celo chain**. Blocks
-//! `1..CEL2_MIGRATION_BLOCK_NUMBER` are header-only dummy placeholders imported via
-//! `import-celo-state` — they have no bodies and no `BlockBodyIndices`. `TransactionLookup` is
-//! unpruned on a full node, so on node start it iterates from checkpoint `0`, reads block #1's body
-//! indices, and dies with `ProviderError::BlockBodyIndicesNotFound(1)` ("block meta not found for
-//! block #1").
+//! `1..CEL2_MIGRATION_BLOCK_NUMBER` are header-only dummy placeholders — they have no bodies and no
+//! `BlockBodyIndices`. `TransactionLookup` is unpruned on a full node, so on node start it iterates
+//! from checkpoint `0`, reads block #1's body indices, and dies with
+//! `ProviderError::BlockBodyIndicesNotFound(1)` ("block meta not found for block #1").
 //!
 //! # What this does
 //!
@@ -65,10 +64,8 @@ use reth_stages_types::{StageCheckpoint, StageId};
 use std::path::Path;
 use tracing::{info, warn};
 
-use crate::{
-    chainspec::CeloChainSpecParser,
-    state_import::{CEL2_MIGRATION_BLOCK_NUMBER, CELO_MAINNET_CHAIN_ID},
-};
+use crate::chainspec::{CEL2_MIGRATION_BLOCK_NUMBER, CeloChainSpecParser};
+use celo_revm::constants::CELO_MAINNET_CHAIN_ID;
 
 /// Stage checkpoints advanced to the migration block after a `rocksdb_indices`-less download.
 ///

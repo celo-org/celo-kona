@@ -18,7 +18,6 @@ use celo_reth::{
         make_celo_fee_api,
     },
     snapshot_manifest::CeloSnapshotManifestCommand,
-    state_import::ImportCeloStateCommand,
 };
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use futures_util::FutureExt;
@@ -54,8 +53,6 @@ use std::{collections::HashMap, ffi::OsString, sync::Arc, time::Duration};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-/// Subcommand name for the Celo state import.
-const IMPORT_CELO_STATE: &str = "import-celo-state";
 const STAGE: &str = "stage";
 const DB: &str = "db";
 const P2P: &str = "p2p";
@@ -68,7 +65,7 @@ const PROOFS: &str = "proofs";
 /// All Celo-intercepted subcommand names. Each one is dispatched in `run_celo_subcommand`
 /// against `CeloNode` instead of letting op-reth's `Cli` route it to `OpNode`.
 const CELO_SUBCOMMANDS: &[&str] =
-    &[IMPORT_CELO_STATE, STAGE, DB, P2P, PRUNE, RE_EXECUTE, DOWNLOAD, SNAPSHOT_MANIFEST, PROOFS];
+    &[STAGE, DB, P2P, PRUNE, RE_EXECUTE, DOWNLOAD, SNAPSHOT_MANIFEST, PROOFS];
 
 /// Default snapshot manifest URLs for `celo-reth download`, served from the cLabs-operated
 /// `snapshots.celo.org` publication endpoint. Override the upstream `--manifest-url` default
@@ -110,9 +107,6 @@ struct CeloCli {
 
 #[derive(Debug, clap::Subcommand)]
 enum CeloCommand {
-    /// Initialize a Celo Mainnet datadir from an L1 state dump.
-    #[command(name = IMPORT_CELO_STATE)]
-    ImportCeloState(Box<ImportCeloStateCommand>),
     /// Manipulate individual stages using Celo primitives.
     #[command(name = STAGE)]
     Stage(Box<stage::Command<CeloChainSpecParser>>),
@@ -146,7 +140,6 @@ enum CeloCommand {
 impl CeloCommand {
     fn chain_spec(&self) -> Option<&Arc<OpChainSpec>> {
         match self {
-            Self::ImportCeloState(_) => None,
             Self::Stage(command) => command.chain_spec(),
             Self::Db(command) => command.chain_spec(),
             Self::P2P(command) => command.chain_spec(),
@@ -515,10 +508,6 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
     };
 
     match cli.command {
-        CeloCommand::ImportCeloState(cmd) => {
-            let runtime = runner.runtime();
-            runner.run_blocking_until_ctrl_c(cmd.execute(runtime))
-        }
         CeloCommand::Stage(cmd) => {
             runner.run_command_until_exit(|ctx| cmd.execute::<CeloNode, _>(ctx, components))
         }
