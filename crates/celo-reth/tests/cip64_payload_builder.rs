@@ -552,6 +552,8 @@ fn payload_filter_drops_an_underpriced_tx_before_the_builder_unwraps_its_tip() {
 fn fee_currency_block_space_is_charged_by_gas_used() {
     // Default limit: half of the 30M block.
     const CAP: u64 = 15_000_000;
+    // Gas used by each of these CIP-64 transfers.
+    const G: u64 = 71_000;
 
     let sig = Signature::test_signature();
     let sender = test_sender(sig);
@@ -580,11 +582,11 @@ fn fee_currency_block_space_is_charged_by_gas_used() {
                     txs: vec![
                         tx(0, CAP),
                         // Nonce too low: the builder skips it without `mark_invalid`.
-                        tx(0, CAP - 100_000),
-                        // Fits only if the first tx's 71k gas was charged exactly once.
-                        tx(1, CAP - 100_000),
-                        // Admission still goes by gas limit, and some space is used.
-                        tx(2, CAP),
+                        tx(0, CAP - G),
+                        // Fits exactly if the first tx was charged its gas used, once.
+                        tx(1, CAP - G),
+                        // Misses by one: admission goes by gas limit, and both txs were charged.
+                        tx(2, CAP - 2 * G + 1),
                     ],
                     invalid: invalid.clone(),
                 },
@@ -604,6 +606,7 @@ fn fee_currency_block_space_is_charged_by_gas_used() {
     .expect("execute_best_transactions");
 
     assert_eq!(committed.iter().map(|tx| tx.nonce()).collect::<Vec<_>>(), vec![0, 1]);
+    assert_eq!(info.cumulative_gas_used, 2 * G);
     assert_eq!(*invalid.lock().unwrap(), vec![(sender, 2)]);
 }
 
