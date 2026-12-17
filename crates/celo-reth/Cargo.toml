@@ -26,7 +26,6 @@ reth-cli-runner.workspace = true
 reth-config.workspace = true
 reth-consensus.workspace = true
 reth-consensus-common.workspace = true
-reth-db-common.workspace = true
 reth-engine-local.workspace = true
 reth-eth-wire-types.workspace = true
 reth-basic-payload-builder = { workspace = true, optional = true }
@@ -113,8 +112,6 @@ reth-codecs.workspace = true
 reth-db-api.workspace = true
 reth-prune-types.workspace = true
 reth-stages-types.workspace = true
-reth-static-file.workspace = true
-reth-static-file-types.workspace = true
 
 # RPC
 jsonrpsee.workspace = true
