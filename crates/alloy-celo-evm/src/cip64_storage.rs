@@ -3,7 +3,9 @@
 //! This module provides a thread-safe storage mechanism for sharing CIP-64 transaction
 //! execution results between the EVM handler and the receipt builder.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::sync::Arc;
+#[cfg(any(test, feature = "test-utils"))]
+use alloc::vec::Vec;
 use alloy_consensus::Eip658Value;
 use alloy_evm::{Evm, eth::receipt_builder::ReceiptBuilderCtx};
 use alloy_primitives::Address;
@@ -16,7 +18,7 @@ use spin::Mutex;
 pub struct Cip64ReceiptData {
     /// The fee currency used (None means native CELO)
     pub fee_currency: Option<Address>,
-    /// CIP-64 execution info (pre/post logs, reverted flag, etc.)
+    /// CIP-64 execution info (debit/credit gas, base fee)
     pub cip64_info: Cip64Info,
 }
 
@@ -28,8 +30,8 @@ pub struct Cip64ReceiptData {
 /// next `transact_raw` — so one slot is sufficient. Storing more than one
 /// entry would mean `transact_raw` ran twice without an intervening
 /// `build_receipt` (e.g. an executor that skips commit on a per-tx condition,
-/// retries, or parallelises), which would silently swap receipt logs / base
-/// fee between txs and corrupt the receipts root. `store_cip64_info` panics
+/// retries, or parallelises), which would silently swap the base fee between
+/// txs and corrupt the receipts root. `store_cip64_info` panics
 /// when the slot is already occupied to turn that silent corruption into a
 /// loud, immediate failure.
 ///
@@ -83,7 +85,7 @@ impl Cip64Storage {
     }
 
     /// Builds the inner [`CeloCip64Receipt`] for a CIP-64 transaction, popping the pending
-    /// entry and merging its pre/post logs into the main execution logs.
+    /// entry for its base fee.
     ///
     /// Callers wrap the result in their receipt envelope variant — bloomed for canonical
     /// types ([`CeloReceiptEnvelope`](celo_alloy_consensus::CeloReceiptEnvelope)) or
@@ -93,7 +95,6 @@ impl Cip64Storage {
         ctx: ReceiptBuilderCtx<'_, CeloTxType, E>,
     ) -> CeloCip64Receipt {
         let success = ctx.result.is_success();
-        let main_logs = ctx.result.into_logs();
 
         // Pop the CIP-64 receipt data stored during transact_raw
         let cip64_data = self.pop_cip64_receipt_data();
@@ -102,26 +103,13 @@ impl Cip64Storage {
             "CIP-64 tx succeeded but no receipt data was stored — transact_raw invariant violated"
         );
 
-        let base_fee_in_erc20 = cip64_data.as_ref().and_then(|d| d.cip64_info.base_fee_in_erc20);
+        let base_fee_in_erc20 = cip64_data.and_then(|d| d.cip64_info.base_fee_in_erc20);
 
-        // Merge CIP-64 pre/post logs with the main execution logs if available.
-        // `cip64_data` was just popped, so the log vectors are moved, not cloned.
-        let logs = if let Some(data) = cip64_data {
-            let info = data.cip64_info;
-            let capacity = info.logs_pre.len() + main_logs.len() + info.logs_post.len();
-            let mut merged = Vec::with_capacity(capacity);
-            merged.extend(info.logs_pre);
-            merged.extend(main_logs);
-            merged.extend(info.logs_post);
-            merged
-        } else {
-            main_logs
-        };
         CeloCip64Receipt {
             inner: alloy_consensus::Receipt {
                 status: Eip658Value::Eip658(success),
                 cumulative_gas_used: ctx.cumulative_gas_used,
-                logs,
+                logs: ctx.result.into_logs(),
             },
             base_fee: base_fee_in_erc20,
         }

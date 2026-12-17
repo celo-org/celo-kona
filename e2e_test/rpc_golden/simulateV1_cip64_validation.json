@@ -4,13 +4,56 @@
     "calls": [
       {
         "error": null,
-        "gasUsed": "0x11558",
-        "logs": [],
-        "returnData": "0x",
+        "gasUsed": "0x14719",
+        "logs": [
+          {
+            "address": "0x471ece3750da237f93b8e339c536989b8978a438",
+            "blockNumber": "0x1",
+            "data": "0x0000000000000000000000000000000000000000000000000000000000000064",
+            "logIndex": "0x0",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x00000000000000000000000042cf1bbc38baaa3c4898ce8790e21ed2738c6a4a",
+              "0x000000000000000000000000000000000000000000000000000000000000dead"
+            ],
+            "transactionHash": "0x8b41bddcf3c7ba916f0c6f76c2d97592cc023b13ca41af3ab2aeef665f2b4b4d",
+            "transactionIndex": "0x0"
+          },
+          {
+            "address": "0x000000000000000000000000000000000000ce16",
+            "blockNumber": "0x1",
+            "data": "0x0000000000000000000000000000000000000000000000000000954537b6aa00",
+            "logIndex": "0x1",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x00000000000000000000000042cf1bbc38baaa3c4898ce8790e21ed2738c6a4a",
+              "0x000000000000000000000000cd437749e43a154c07f3553504c68fbfd56b8778"
+            ],
+            "transactionHash": "0x8b41bddcf3c7ba916f0c6f76c2d97592cc023b13ca41af3ab2aeef665f2b4b4d",
+            "transactionIndex": "0x0"
+          },
+          {
+            "address": "0x000000000000000000000000000000000000ce16",
+            "blockNumber": "0x1",
+            "data": "0x00000000000000000000000000000000000000000000000000000000007fc5c4",
+            "logIndex": "0x2",
+            "removed": false,
+            "topics": [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x00000000000000000000000042cf1bbc38baaa3c4898ce8790e21ed2738c6a4a",
+              "0x000000000000000000000000cd437749e43a154c07f3553504c68fbfd56b8778"
+            ],
+            "transactionHash": "0x8b41bddcf3c7ba916f0c6f76c2d97592cc023b13ca41af3ab2aeef665f2b4b4d",
+            "transactionIndex": "0x0"
+          }
+        ],
+        "returnData": "0x0000000000000000000000000000000000000000000000000000000000000001",
         "status": "0x1"
       }
     ],
-    "gasUsed": "0x11558",
+    "gasUsed": "0x14719",
     "number": "0x1"
   }
 ]

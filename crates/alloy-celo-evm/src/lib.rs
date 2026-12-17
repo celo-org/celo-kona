@@ -134,10 +134,9 @@ pub struct CeloEvm<DB: Database, I, P = PrecompilesMap> {
     /// Whether this EVM stores CIP-64 receipt data into its [`Cip64Storage`] after each
     /// transaction.
     ///
-    /// The store hands a tx's pre/post transfer logs and `base_fee_in_erc20` to the receipt
-    /// builder, which pops exactly one entry per CIP-64 transaction in `build_receipt`. The slot
-    /// holds one entry and `store_cip64_info` panics on a second store, so only EVMs that build
-    /// receipts may store.
+    /// The store hands a tx's `base_fee_in_erc20` to the receipt builder, which pops exactly one
+    /// entry per CIP-64 transaction in `build_receipt`. The slot holds one entry and
+    /// `store_cip64_info` panics on a second store, so only EVMs that build receipts may store.
     ///
     /// EVMs are created with this `false` by default ([`CeloEvmFactory::create_evm`]); it is
     /// flipped to `true` only for receipt-building executors:
@@ -340,12 +339,12 @@ where
         match &result {
             Ok(_) => {
                 // CIP64 NOTE:
-                // Hand this tx's pre/post transfer logs and `base_fee_in_erc20` to the receipt
-                // builder, which pops one entry per CIP-64 transaction in `build_receipt`. Only
-                // receipt-building executors set `cip64_store_enabled` (see its field docs);
-                // confining the store to them keeps the slot-occupied panic in `store_cip64_info`
-                // a true signal of an executor double-store bug rather than a false positive on
-                // RPC replay. The store must NOT additionally require the base-fee check:
+                // Hand this tx's `base_fee_in_erc20` to the receipt builder, which pops one
+                // entry per CIP-64 transaction in `build_receipt`. Only receipt-building
+                // executors set `cip64_store_enabled` (see its field docs); confining the store to
+                // them keeps the slot-occupied panic in `store_cip64_info` a true signal of an
+                // executor double-store bug rather than a false positive on RPC replay. The store
+                // must NOT additionally require the base-fee check:
                 // `eth_simulateV1` (default `validation=false`) disables that check on a
                 // receipt-building executor, and `build_cip64_receipt` asserts that a successful
                 // CIP-64 tx has stored data — skipping the store there panics at receipt build.
@@ -1758,8 +1757,8 @@ mod tests {
         // empty/zero — and the entry would then be the debit's, not this arm's.
         let info = &stored.cip64_info;
         assert!(
-            info.logs_pre.is_empty() && info.logs_post.is_empty(),
-            "no debit/credit system call ran, so there are no transfer logs to merge"
+            result.result.logs().is_empty(),
+            "no debit/credit system call ran, so there are no transfer logs"
         );
         assert_eq!(
             (info.debit_gas_spent, info.credit_gas_spent),
