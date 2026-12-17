@@ -3,9 +3,7 @@
 //! Duplicated from kona's `BlobSource` (celo-kona wraps upstream kona instead of patching it)
 //! with the batch-authentication branch from celo-org/optimism#449 folded in. Pre-Espresso
 //! behaviour is byte-identical to upstream; post-Espresso, batches are authorized by
-//! `BatchInfoAuthenticated` events instead of by transaction sender, and batch data is
-//! calldata-only: blob batch transactions are dropped regardless of authentication
-//! (celo-org/optimism#482, from Least Authority audit Suggestion 4).
+//! `BatchInfoAuthenticated` events instead of by transaction sender.
 
 use crate::{
     batch_auth::{
@@ -82,11 +80,6 @@ where
     /// otherwise vanilla OP Stack sender verification against `batcher_address` is used. The gating
     /// decision is made per-transaction by [`is_batch_authorized`] from
     /// [`Self::batch_auth_config`] + `l1_origin_time`.
-    ///
-    /// From Espresso activation onward (including the auth-enforcement grace window), blob
-    /// batch transactions are dropped entirely, authenticated or not: batch data is
-    /// calldata-only, matching op-node's gate from celo-org/optimism#482 (Least Authority audit
-    /// Suggestion 4). Change both together.
     fn extract_blob_data(
         &self,
         txs: Vec<TxEnvelope>,
@@ -117,19 +110,6 @@ where
             let Some(to) = tx_kind else { continue };
 
             if to != self.batcher_address {
-                continue;
-            }
-
-            // Post-Espresso, blob DA is unsupported (calldata-only, celo-org/optimism#482): drop
-            // blob batch transactions before any authorization check.
-            if blob_hashes.is_some() &&
-                self.batch_auth_config.is_some_and(|c| c.is_active(l1_origin_time))
-            {
-                tracing::warn!(
-                    target: "blob_source",
-                    "Ignoring blob batch tx: blob DA is unsupported post-Espresso: {:?}",
-                    tx.tx_hash()
-                );
                 continue;
             }
 
@@ -741,13 +721,12 @@ mod tests {
         assert_eq!(source.data.len(), blob_tx_hashes().len());
     }
 
-    /// Auth enforced: a 4844 blob tx is dropped even when its blob batch commitment was
-    /// authenticated by an event emitted by the batch tx's own sender — post-Espresso batch
-    /// data is calldata-only (celo-org/optimism#482). No blob versioned hashes may be requested.
-    /// Direct analogue of the Go "authenticated blob tx rejected: blob DA unsupported
-    /// post-fork" sub-test.
+    /// Auth enforced: a 4844 blob tx whose blob batch commitment was authenticated by an event
+    /// emitted by the batch tx's own sender is accepted; its blob versioned hashes are filled.
+    /// Direct analogue of the Go "authenticated blob tx accepted" sub-test (commitment =
+    /// `ComputeBlobBatchHash(blobHashes)`, auth caller = batcher).
     #[tokio::test]
-    async fn test_auth_enforced_4844_blob_dropped_despite_auth() {
+    async fn test_auth_enforced_4844_blob_event_path() {
         let auth_addr = address!("00000000000000000000000000000000000000aa");
         let mut source = CeloBlobSource::new(
             TestChainProvider::default(),
@@ -773,28 +752,139 @@ mod tests {
             Receipt { status: Eip658Value::Eip658(true), logs: vec![log], ..Default::default() };
         source.chain_provider.insert_block_with_transactions(1, block_info, valid_blob_txs());
         source.chain_provider.insert_receipts(block_info.hash, vec![receipt]);
-        // No blobs are inserted into the fetcher: the dropped tx must not request any, or
-        // `load_blobs` would fail on the missing blobs.
+        // A distinct blob per versioned hash, told apart by its last byte, so a request for the
+        // wrong hashes or in the wrong order fills the entries with the wrong blobs.
+        let blob_hashes = blob_tx_hashes();
+        for (last_byte, hash) in (1u8..).zip(blob_hashes) {
+            source.blob_fetcher.insert_blob(hash, Blob::with_last_byte(last_byte));
+        }
 
         source.load_blobs(&block_info, Address::ZERO).await.unwrap();
         assert!(source.open);
-        // The authenticated blob tx is dropped: calldata-only DA post-Espresso.
-        assert!(source.data.is_empty());
+        // The authenticated blob tx is accepted: one entry per versioned hash, filled with that
+        // hash's blob in the order the tx lists them.
+        let filled: Vec<_> =
+            source.data.iter().map(|d| d.data.as_ref().and_then(|b| b.last().copied())).collect();
+        let expected: Vec<_> = (1u8..).take(blob_hashes.len()).map(Some).collect();
+        assert_eq!(filled, expected);
     }
 
-    /// Fork active but within the grace window: blob batch transactions are already dropped —
-    /// the calldata-only DA restriction applies from activation, not from auth enforcement.
-    /// No receipts are inserted, so this also proves the drop happens without any lookback
-    /// scan, and passing the real batcher signer proves the sender path cannot rescue it.
-    /// Mirrors the Go "post-fork: blob batcher tx dropped from activation onward" sub-test,
-    /// including both of its loop points.
-    ///
-    /// The first iteration sits on the activation instant itself. `is_active` and op-node's
-    /// `IsEspresso` are both `>=`, and a one-block disagreement there is a chain split, so a
-    /// non-zero `espresso_time` is what pins the comparison: with `espresso_time = 0` no
-    /// timestamp can tell `>=` from `>`.
+    /// Auth enforced: a 4844 blob tx whose blob batch commitment is authenticated, but by a
+    /// different caller than the batch tx sender, is rejected (caller-binding). Mirrors the Go
+    /// "authenticated tx rejected when sender differs from auth caller" sub-test, on the blob path.
     #[tokio::test]
-    async fn test_grace_window_4844_blob_dropped() {
+    async fn test_auth_enforced_4844_blob_caller_mismatch_rejected() {
+        let auth_addr = address!("00000000000000000000000000000000000000aa");
+        let other_caller = address!("00000000000000000000000000000000000000bb");
+        let mut source = CeloBlobSource::new(
+            TestChainProvider::default(),
+            TestBlobProvider::default(),
+            BLOB_TX_SENDER,
+            Some(auth_config(auth_addr)),
+        );
+        let block_info = BlockInfo {
+            timestamp: celo_genesis::BATCH_AUTH_ENFORCEMENT_DELAY_SECS,
+            ..Default::default()
+        };
+        let commitment = compute_blob_batch_hash(&blob_tx_hashes());
+        // Commitment authenticated, but by `other_caller`, not the batch tx sender BLOB_TX_BATCHER.
+        let log = Log {
+            address: auth_addr,
+            data: LogData::new_unchecked(
+                vec![BATCH_INFO_AUTHENTICATED_TOPIC, other_caller.into_word()],
+                commitment.as_slice().to_vec().into(),
+            ),
+        };
+        let receipt =
+            Receipt { status: Eip658Value::Eip658(true), logs: vec![log], ..Default::default() };
+        source.chain_provider.insert_block_with_transactions(1, block_info, valid_blob_txs());
+        source.chain_provider.insert_receipts(block_info.hash, vec![receipt]);
+        // The blobs are available, so only authorization keeps the tx out.
+        for hash in blob_tx_hashes() {
+            source.blob_fetcher.insert_blob(hash, Blob::with_last_byte(1u8));
+        }
+
+        source.load_blobs(&block_info, Address::ZERO).await.unwrap();
+        assert!(source.data.is_empty(), "blob tx authenticated by another caller must be rejected");
+    }
+
+    /// Auth enforced: a 4844 blob tx from the batcher with no authenticating event is rejected —
+    /// the sender-based fallback is gone once auth is enforced. Mirrors the Go "fallback batcher
+    /// without auth event rejected" sub-test, on the blob path.
+    #[tokio::test]
+    async fn test_auth_enforced_4844_blob_no_event_rejected() {
+        let auth_addr = address!("00000000000000000000000000000000000000aa");
+        let mut source = CeloBlobSource::new(
+            TestChainProvider::default(),
+            TestBlobProvider::default(),
+            BLOB_TX_SENDER,
+            Some(auth_config(auth_addr)),
+        );
+        let block_info = BlockInfo {
+            timestamp: celo_genesis::BATCH_AUTH_ENFORCEMENT_DELAY_SECS,
+            ..Default::default()
+        };
+        source.chain_provider.insert_block_with_transactions(1, block_info, valid_blob_txs());
+        // No auth event for the blob batch commitment.
+        source.chain_provider.insert_receipts(block_info.hash, Vec::new());
+        // The blobs are available, so only authorization keeps the tx out.
+        for hash in blob_tx_hashes() {
+            source.blob_fetcher.insert_blob(hash, Blob::with_last_byte(1u8));
+        }
+
+        // Even passing the real batcher signer as the fallback arg must not rescue it once auth
+        // is enforced.
+        source.load_blobs(&block_info, BLOB_TX_BATCHER).await.unwrap();
+        assert!(source.data.is_empty(), "blob tx without an auth event must be rejected");
+    }
+
+    /// Auth enforced: a 4844 blob tx is authenticated under the hash of its blob versioned
+    /// hashes, never under its calldata, which derivation ignores. An event authenticating the
+    /// hash of its (empty) calldata must not admit it. Mirrors the Go "blob tx rejected when only
+    /// its calldata is authenticated" sub-test.
+    #[tokio::test]
+    async fn test_auth_enforced_4844_blob_calldata_commitment_rejected() {
+        let auth_addr = address!("00000000000000000000000000000000000000aa");
+        let mut source = CeloBlobSource::new(
+            TestChainProvider::default(),
+            TestBlobProvider::default(),
+            BLOB_TX_SENDER,
+            Some(auth_config(auth_addr)),
+        );
+        let block_info = BlockInfo {
+            timestamp: celo_genesis::BATCH_AUTH_ENFORCEMENT_DELAY_SECS,
+            ..Default::default()
+        };
+        let calldata = valid_blob_txs()[0].input().clone();
+        let log = Log {
+            address: auth_addr,
+            data: LogData::new_unchecked(
+                vec![BATCH_INFO_AUTHENTICATED_TOPIC, BLOB_TX_BATCHER.into_word()],
+                compute_calldata_batch_hash(&calldata).as_slice().to_vec().into(),
+            ),
+        };
+        let receipt =
+            Receipt { status: Eip658Value::Eip658(true), logs: vec![log], ..Default::default() };
+        source.chain_provider.insert_block_with_transactions(1, block_info, valid_blob_txs());
+        source.chain_provider.insert_receipts(block_info.hash, vec![receipt]);
+        // The blobs are available, so only authorization keeps the tx out.
+        for hash in blob_tx_hashes() {
+            source.blob_fetcher.insert_blob(hash, Blob::with_last_byte(1u8));
+        }
+
+        source.load_blobs(&block_info, Address::ZERO).await.unwrap();
+        assert!(
+            source.data.is_empty(),
+            "blob tx authenticated only under its calldata hash must be rejected"
+        );
+    }
+
+    /// Fork active but within the grace window: a 4844 blob tx from the batcher is accepted via
+    /// the sender path, like a calldata batch. No receipts are inserted, so this also proves the
+    /// lookback scan is bypassed. Mirrors the Go "grace window: blob batcher tx accepted via
+    /// sender auth, no event scan" sub-test, including both of its loop points.
+    #[tokio::test]
+    async fn test_grace_window_4844_blob_sender_path() {
         let auth_addr = address!("00000000000000000000000000000000000000aa");
         const ESPRESSO_TIME: u64 = 1_000;
 
@@ -812,35 +902,31 @@ mod tests {
             );
             let block_info = BlockInfo { timestamp, ..Default::default() };
             source.chain_provider.insert_block_with_transactions(1, block_info, valid_blob_txs());
+            for hash in blob_tx_hashes() {
+                source.blob_fetcher.insert_blob(hash, Blob::with_last_byte(1u8));
+            }
 
             source.load_blobs(&block_info, BLOB_TX_BATCHER).await.unwrap();
-            assert!(
-                source.data.is_empty(),
-                "blob batch must be dropped at l1 origin time {timestamp}"
+            assert_eq!(
+                source.data.len(),
+                blob_tx_hashes().len(),
+                "blob batch must be accepted at l1 origin time {timestamp}"
             );
         }
     }
 
-    /// Auth enforced, one block carrying both a calldata batch and a blob batch, each
-    /// authenticated under its own commitment: only the calldata batch survives, and no blob
-    /// preimages are requested. Mirrors the Go "mixed calldata+blob block: only the calldata
-    /// batch accepted" sub-test.
-    ///
-    /// The blob tx is placed *first*, ahead of the calldata batch, which the Go sub-test does not
-    /// do. That ordering is what makes the drop's per-transaction scope observable: a whole-block
-    /// short-circuit (`break` where the gate has `continue`) would swallow the calldata batch
-    /// behind it, and op-node would still derive it.
+    /// Auth enforced, one block carrying both a blob batch and a calldata batch, each
+    /// authenticated under its own commitment: both are accepted, in transaction order. Mirrors
+    /// the Go "multiple authenticated txs each accepted for their own commitment" sub-test, with
+    /// the blob tx first instead of second.
     #[tokio::test]
-    async fn test_auth_enforced_mixed_block_keeps_calldata_batch() {
+    async fn test_auth_enforced_mixed_block_accepts_both() {
         let auth_addr = address!("00000000000000000000000000000000000000aa");
         // Both txs have to target the inbox the source gates on, which for `valid_blob_txs` is
         // BLOB_TX_SENDER.
         let calldata_tx = test_legacy_tx(BLOB_TX_SENDER);
         let calldata_sender = calldata_tx.recover_signer().unwrap();
-        let calldata = match &calldata_tx {
-            TxEnvelope::Legacy(t) => t.tx().input.clone(),
-            _ => unreachable!(),
-        };
+        let calldata = calldata_tx.input().clone();
 
         let mut source = CeloBlobSource::new(
             TestChainProvider::default(),
@@ -852,8 +938,7 @@ mod tests {
             timestamp: celo_genesis::BATCH_AUTH_ENFORCEMENT_DELAY_SECS,
             ..Default::default()
         };
-        // Authenticate both batches, each by its own sender, so the blob batch can only be
-        // stopped by the calldata-only gate.
+        // Authenticate both batches, each by its own sender.
         let blob_log = Log {
             address: auth_addr,
             data: LogData::new_unchecked(
@@ -877,19 +962,22 @@ mod tests {
         txs.push(calldata_tx);
         source.chain_provider.insert_block_with_transactions(1, block_info, txs);
         source.chain_provider.insert_receipts(block_info.hash, vec![receipt]);
-        // No blobs are seeded: the dropped blob tx must not request any.
+        for hash in blob_tx_hashes() {
+            source.blob_fetcher.insert_blob(hash, Blob::with_last_byte(1u8));
+        }
 
         source.load_blobs(&block_info, Address::ZERO).await.unwrap();
-        assert_eq!(source.data.len(), 1, "only the calldata batch may survive post-Espresso");
-        // The survivor is the calldata batch, not a blob placeholder.
-        assert_eq!(source.data[0].calldata, Some(calldata));
-        assert!(source.data[0].data.is_none());
+        let blob_count = blob_tx_hashes().len();
+        assert_eq!(source.data.len(), blob_count + 1, "both batches must be accepted");
+        // One filled blob entry per versioned hash, then the calldata batch.
+        assert!(source.data[..blob_count].iter().all(|d| d.calldata.is_none() && d.data.is_some()));
+        assert_eq!(source.data[blob_count].calldata, Some(calldata));
+        assert!(source.data[blob_count].data.is_none());
     }
 
     /// Espresso configured but not yet active at the scanned block's timestamp: a 4844 blob tx
-    /// from the batcher keeps upstream sender-path acceptance — the calldata-only restriction
-    /// starts exactly at the fork boundary. Mirrors the Go "pre-fork: blob batcher tx accepted
-    /// via sender auth" sub-test.
+    /// from the batcher keeps upstream sender-path acceptance. Mirrors the Go "pre-fork: blob
+    /// batcher tx accepted via sender auth" sub-test.
     #[tokio::test]
     async fn test_pre_fork_4844_blob_sender_path() {
         let auth_addr = address!("00000000000000000000000000000000000000aa");
