@@ -190,11 +190,10 @@ const CELO_SEPOLIA_ESPRESSO: CeloEspressoConfig =
 
 /// Celo Espresso batch-authentication settings for Celo Chaos.
 ///
-/// Espresso is scheduled on Chaos at L2 timestamp `1782910800`; from that fork batches are
-/// authorized by `BatchInfoAuthenticated` events emitted by the configured `BatchAuthenticator`
-/// contract instead of by transaction sender.
+/// The Chaos op-node rollup configuration activates Espresso at timestamp `1794493620`
+/// (2026-11-12 14:27 UTC). `BatchInfoAuthenticated` events become required after the grace period.
 const CELO_CHAOS_ESPRESSO: CeloEspressoConfig = CeloEspressoConfig {
-    espresso_time: Some(1782910800),
+    espresso_time: Some(1794493620),
     batch_authenticator_address: Some(address!("b4B5343d9635b05cA4FbdB09BB4929E21A1A8B37")),
 };
 
@@ -272,7 +271,15 @@ mod tests {
         for (chain_id, expected) in [
             (42220u64, CELO_MAINNET_ESPRESSO),
             (11142220u64, CELO_SEPOLIA_ESPRESSO),
-            (11162320u64, CELO_CHAOS_ESPRESSO),
+            (
+                11162320u64,
+                CeloEspressoConfig {
+                    espresso_time: Some(1794493620),
+                    batch_authenticator_address: Some(address!(
+                        "b4B5343d9635b05cA4FbdB09BB4929E21A1A8B37"
+                    )),
+                },
+            ),
         ] {
             let mut espresso = CeloEspressoConfig {
                 espresso_time: Some(999),
