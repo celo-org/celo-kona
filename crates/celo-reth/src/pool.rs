@@ -19,7 +19,9 @@ use reth_optimism_txpool::{
     OpPooledTransaction, OpPooledTx, conditional::MaybeConditionalTransaction,
     estimated_da_size::DataAvailabilitySized, interop::MaybeInteropTransaction,
 };
-use reth_primitives_traits::{InMemorySize, Recovered, SealedBlock};
+use reth_primitives_traits::{
+    InMemorySize, Recovered, SealedBlock, transaction::error::InvalidTransactionError,
+};
 use reth_storage_api::{AccountReader, BlockReaderIdExt, StateProviderFactory};
 use reth_tasks::TaskExecutor;
 use reth_transaction_pool::{
@@ -1986,6 +1988,17 @@ where
         mut transaction: Self::Transaction,
     ) -> impl core::future::Future<Output = TransactionValidationOutcome<Self::Transaction>> + Send
     {
+        // The inner validator's `TipAboveFeeCap` check reads rounded-down
+        // native fees, which can collapse a CIP-64 `tip > cap` to equality.
+        // celo-revm compares the raw values, so check those here.
+        if transaction.inner.max_priority_fee_per_gas() > Some(transaction.inner.max_fee_per_gas())
+        {
+            let outcome = TransactionValidationOutcome::Invalid(
+                transaction,
+                InvalidTransactionError::TipAboveFeeCap.into(),
+            );
+            return futures_util::future::Either::Left(core::future::ready(outcome));
+        }
         // Apply the exchange rate and run the CIP-64-specific checks BEFORE
         // delegating to the inner validator. Its stateless tip-vs-fee-cap
         // check calls `max_fee_per_gas()`/`max_priority_fee_per_gas()`, both
@@ -2022,12 +2035,12 @@ where
             Ok(()) => Ok(self.inner.validate_transaction(origin, transaction)),
             Err(rejection) => Err((transaction, rejection)),
         };
-        async move {
+        futures_util::future::Either::Right(async move {
             match staged {
                 Err((tx, rejection)) => validation_failure_outcome(tx, rejection),
                 Ok(inner_fut) => inner_fut.await,
             }
-        }
+        })
     }
 
     fn on_new_head_block(&self, new_tip_block: &SealedBlock<Self::Block>) {
@@ -3044,6 +3057,72 @@ mod tests {
                 outcome => panic!("{origin:?} must be fee-capped, got {outcome:?}"),
             }
         }
+    }
+
+    /// For a currency worth less than CELO, `tip = cap + 1` rounds to the same
+    /// native value as `cap`, which hides it from reth's `TipAboveFeeCap`
+    /// check. celo-revm compares raw values and would reject it in every block,
+    /// so the validator must reject it with upstream's error.
+    #[tokio::test]
+    async fn validator_rejects_cip64_tip_above_cap_hidden_by_rounding() {
+        use crate::{CeloEvmConfig, CeloPrimitives};
+        use reth_optimism_chainspec::OP_MAINNET;
+        use reth_optimism_txpool::OpTransactionValidator;
+        use reth_provider::test_utils::MockEthProvider;
+        use reth_transaction_pool::{
+            blobstore::InMemoryBlobStore, validate::EthTransactionValidatorBuilder,
+        };
+
+        let client = MockEthProvider::<CeloPrimitives>::new()
+            .with_chain_spec(OP_MAINNET.clone())
+            .with_genesis_block();
+        let inner = OpTransactionValidator::new(
+            EthTransactionValidatorBuilder::new(
+                client.clone(),
+                CeloEvmConfig::celo(OP_MAINNET.clone()),
+            )
+            .build(InMemoryBlobStore::default()),
+        );
+        let validator = CeloExchangeRateApplier::new(
+            inner,
+            client,
+            Address::ZERO,
+            0,
+            Arc::new(|_: &dyn alloy_consensus::BlockHeader, _| 0),
+            Arc::new(|_| OpSpecId::JOVIAN),
+            Arc::new(|_: &Header, _| 0),
+            0,
+            None,
+            Arc::new(OnceLock::from(
+                Arc::new(|_, _, _, _| (U256::ZERO, U256::ZERO)) as PooledFcCostsFn
+            )),
+        );
+
+        let rate = ExchangeRate { numerator: 13, denominator: 1 };
+        let max_fee = 13 * 1_000_000_000;
+        assert_eq!(
+            rate.to_native(Fc::new(max_fee)),
+            rate.to_native(Fc::new(max_fee + 1)),
+            "premise: tip and cap round to the same native value"
+        );
+        let tx = make_test_tx(
+            Some(Address::with_last_byte(0xAB)),
+            21_000,
+            max_fee,
+            max_fee + 1,
+            Address::with_last_byte(1),
+        );
+        let outcome = validator.validate_transaction(TransactionOrigin::External, tx).await;
+        assert!(
+            matches!(
+                outcome,
+                TransactionValidationOutcome::Invalid(
+                    _,
+                    InvalidPoolTransactionError::Consensus(InvalidTransactionError::TipAboveFeeCap)
+                )
+            ),
+            "tip above cap must be rejected: {outcome:?}"
+        );
     }
 
     #[test]
