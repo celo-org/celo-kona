@@ -7,8 +7,8 @@ use celo_reth::{
     celo_migrate_v2::CeloMigrateV2Command,
     chainspec::CeloChainSpecParser,
     download_repair::{
-        PostDownloadAction, post_download_action, reconcile_migrated_index_checkpoints,
-        url_download_requested,
+        PostDownloadAction, ensure_config_keeps_bodies, ensure_download_keeps_bodies,
+        post_download_action, reconcile_migrated_index_checkpoints, url_download_requested,
     },
     node::{CeloConsensus, CeloNode, RollupArgs},
     payload::{
@@ -22,7 +22,7 @@ use celo_reth::{
     snapshot_manifest::CeloSnapshotManifestCommand,
     state_import::ImportCeloStateCommand,
 };
-use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
+use clap::{ArgGroup, ArgMatches, CommandFactory, FromArgMatches, Parser};
 use futures_util::FutureExt;
 use reth_chainspec::EthChainSpec;
 use reth_cli_commands::{
@@ -37,7 +37,7 @@ use reth_db::DatabaseEnv;
 use reth_db_api::database_metrics::DatabaseMetrics;
 use reth_node_builder::{FullNodeComponents, NodeBuilder, WithLaunchContext};
 use reth_node_core::{
-    args::{LogArgs, OtlpInitStatus, OtlpLogsStatus, TraceArgs},
+    args::{DefaultPruningValues, LogArgs, OtlpInitStatus, OtlpLogsStatus, PruningArgs, TraceArgs},
     version::{default_reth_version_metadata, try_init_version_metadata},
 };
 use reth_node_metrics::recorder::install_prometheus_recorder;
@@ -49,10 +49,11 @@ use reth_optimism_rpc::{
     eth::proofs::EthApiOverrideServer,
 };
 use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
+use reth_prune_types::MINIMUM_UNWIND_SAFE_DISTANCE;
 use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use reth_tracing::{Layers, TracingGuards};
-use std::{collections::HashMap, ffi::OsString, sync::Arc, time::Duration};
+use std::{collections::HashMap, ffi::OsString, path::Path, sync::Arc, time::Duration};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -195,10 +196,36 @@ fn celo_cli_command() -> clap::Command {
                     DEFAULT_MANIFEST_URL_SEPOLIA,
                 )
             })
+            // `--minimal` is rejected at runtime, see `reject_minimal_download`.
+            .mut_arg("minimal", |a| a.hide(true))
+            .mut_arg("non_interactive", |a| {
+                a.help("Skip interactive component selection. Without `--with-*` flags, downloads the full node set.")
+                    .long_help(None)
+            })
             // `--url` (legacy single-archive) is rejected at runtime; hide it so the modular
             // manifest flags are the only advertised download path.
             .mut_arg("url", |a| a.hide(true))
+            // Without enough transactions, upstream falls back to the minimal preset's body pruning,
+            // which breaks op-node derivation.
+            .group(ArgGroup::new("txs").args(["with_txs", "with_txs_since", "with_txs_distance"]))
+            .mut_args(|a| match a.get_id().as_str() {
+                "with_txs_distance" => a.value_parser(parse_txs_distance),
+                id if id.starts_with("with_") && !id.starts_with("with_txs") => a.requires("txs"),
+                _ => a,
+            })
         })
+}
+
+/// Parse `download --with-txs-distance`, rejecting distances upstream raises to its minimum.
+fn parse_txs_distance(value: &str) -> Result<u64, String> {
+    let distance: u64 = value.parse().map_err(|e| format!("{e}"))?;
+    if distance <= MINIMUM_UNWIND_SAFE_DISTANCE {
+        return Err(format!(
+            "must exceed {MINIMUM_UNWIND_SAFE_DISTANCE}: upstream raises smaller values to it, and \
+             that few block bodies break op-node derivation"
+        ));
+    }
+    Ok(distance)
 }
 
 /// Build the upstream op-reth clap [`Command`] with Celo-specific argument defaults applied.
@@ -215,6 +242,22 @@ fn upstream_cli_command() -> clap::Command {
         }
         sub.mut_args(|a| if a.get_id() == "rpc_tx_fee_cap" { a.default_value("1000") } else { a })
     })
+}
+
+/// Refuse to start on a reth.toml with minimal body pruning, as datadirs from earlier minimal
+/// downloads have, unless the command line sets body pruning, which takes precedence.
+fn ensure_node_keeps_bodies(
+    pruning: &PruningArgs,
+    chain: &OpChainSpec,
+    config_path: &Path,
+) -> eyre::Result<()> {
+    if pruning.prune_config(chain).is_some_and(|prune| prune.segments.bodies_history.is_some()) {
+        return Ok(());
+    }
+    ensure_config_keeps_bodies(
+        config_path,
+        "Start `node` with `--full`, or rerun `download` with `--full --force`.",
+    )
 }
 
 /// Parse `argv` into the upstream op-reth [`Cli`] with the Celo defaults from
@@ -344,9 +387,32 @@ fn init_celo_download_defaults() {
     let _ = DownloadDefaults::default().with_snapshot_source_url(SNAPSHOTS_SOURCE_URL).try_init();
 }
 
+/// Pruning defaults whose minimal preset is the full one.
+///
+/// op-reth rejects `node --minimal` because the preset prunes block bodies, which op-node
+/// derivation needs. `download` rejects `--minimal` too, but still uses the preset for
+/// `--non-interactive` and as the interactive default.
+fn celo_pruning_defaults() -> DefaultPruningValues {
+    let mut defaults = DefaultPruningValues::default();
+    defaults.minimal_prune_modes = defaults.full_prune_modes.clone();
+    defaults
+}
+
+/// Reject `download --minimal`, matching op-reth's rejection of `node --minimal`.
+fn reject_minimal_download(matches: &ArgMatches) -> eyre::Result<()> {
+    if matches.get_flag("minimal") {
+        eyre::bail!(
+            "--minimal is not supported: it prunes block bodies, which op-node derivation needs. \
+             Use --full or --archive."
+        );
+    }
+    Ok(())
+}
+
 fn main() {
     init_celo_version_metadata();
     init_celo_download_defaults();
+    celo_pruning_defaults().try_init().expect("pruning defaults are set only here");
     reth_cli_util::sigsegv_handler::install();
 
     if std::env::var_os("RUST_BACKTRACE").is_none() {
@@ -381,6 +447,12 @@ fn main() {
 
     if let Err(err) = parse_upstream_cli(&argv).unwrap_or_else(|err| err.exit()).run(
         async move |builder, celo_args| {
+            let node_config = builder.config();
+            ensure_node_keeps_bodies(
+                &node_config.pruning,
+                &node_config.chain,
+                &node_config.config.clone().unwrap_or_else(|| node_config.datadir().config()),
+            )?;
             let tree_config = builder.config().tree_config();
             validate_shared_sparse_trie(
                 tree_config.share_sparse_trie_with_payload_builder(),
@@ -566,14 +638,24 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
                      --manifest-url or --manifest-path.",
                 );
             }
+            reject_minimal_download(download_matches)?;
             let env = EnvironmentArgs::<CeloChainSpecParser>::from_arg_matches(download_matches)?;
             // Decide the post-download step from the parsed args before the async download runs, so
             // the borrowed `ArgMatches` isn't captured by the `'static` future.
             let action = post_download_action(download_matches);
+            if action == PostDownloadAction::Reconcile && !download_matches.get_flag("force") {
+                ensure_config_keeps_bodies(
+                    &env.datadir.clone().resolve_datadir(env.chain.chain()).config(),
+                    "`download` keeps it unless `--force` replaces the datadir.",
+                )?;
+            }
             runner.run_until_ctrl_c(async move {
                 cmd.execute::<CeloNode>().await?;
                 match action {
-                    PostDownloadAction::Reconcile => reconcile_migrated_index_checkpoints(env),
+                    PostDownloadAction::Reconcile => {
+                        ensure_download_keeps_bodies(&env)?;
+                        reconcile_migrated_index_checkpoints(env)
+                    }
                     PostDownloadAction::Skip => Ok(()),
                 }
             })
@@ -870,9 +952,88 @@ mod tests {
     }
 
     #[test]
+    fn minimal_preset_matches_full() {
+        let defaults = celo_pruning_defaults();
+        assert_eq!(defaults.minimal_prune_modes, defaults.full_prune_modes);
+        assert_eq!(defaults.minimal_prune_modes.bodies_history, None);
+    }
+
+    #[test]
+    fn download_rejects_minimal() {
+        let download = |args: &[&str]| {
+            let matches = celo_cli_command()
+                .try_get_matches_from(["celo-reth", "download"].iter().chain(args))
+                .unwrap();
+            reject_minimal_download(matches.subcommand_matches(DOWNLOAD).unwrap())
+        };
+        let err = download(&["--minimal"]).unwrap_err();
+        assert!(err.to_string().contains("--minimal is not supported"), "{err}");
+        for args in [[].as_slice(), &["--full"], &["-y"], &["--archive"]] {
+            download(args).unwrap();
+        }
+    }
+
+    #[test]
+    fn download_requires_enough_transactions() {
+        use clap::error::ErrorKind;
+        let parse = |args: &str| {
+            celo_cli_command().try_get_matches_from(
+                ["celo-reth", "download"].into_iter().chain(args.split_whitespace()),
+            )
+        };
+
+        for args in [
+            "--with-receipts",
+            "--with-receipts-since 1",
+            "--with-receipts-distance 1",
+            "--with-state-history",
+            "--with-state-history-since 1",
+            "--with-state-history-distance 1",
+            "--with-rocksdb",
+        ] {
+            assert_eq!(
+                parse(args).unwrap_err().kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{args}"
+            );
+            for txs in ["--with-txs", "--with-txs-since 1", "--with-txs-distance 10065"] {
+                parse(&format!("{args} {txs}")).unwrap();
+            }
+        }
+        for distance in ["1", "10064"] {
+            let err = parse(&format!("--with-txs-distance {distance}")).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{distance}");
+        }
+        for args in ["", "--minimal", "--full", "-y --archive --without-rocksdb"] {
+            parse(args).unwrap();
+        }
+    }
+
+    #[test]
     fn node_without_denied_args_still_parses() {
         parse_upstream_cli(&argv(&["celo-reth", "node"]))
             .expect("a plain `node` invocation must still parse");
+    }
+
+    #[test]
+    fn node_refuses_short_body_window_in_reth_toml() {
+        use reth_optimism_cli::commands::Commands;
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("reth.toml");
+        std::fs::write(&config_path, "[prune.segments.bodies_history]\ndistance = 10064\n")
+            .unwrap();
+        let check = |args: &[&str]| {
+            let base = ["celo-reth", "node", "--chain", "celo-sepolia"];
+            let cli = parse_upstream_cli(&argv(&[base.as_slice(), args].concat())).unwrap();
+            let Commands::Node(node) = cli.command else { panic!("expected node") };
+            ensure_node_keeps_bodies(&node.pruning, &node.chain, &config_path)
+        };
+
+        assert!(check(&[]).is_err());
+        assert!(check(&["--prune.receipts.distance", "100000"]).is_err());
+        for args in [["--full"].as_slice(), &["--prune.bodies.distance", "50000"]] {
+            check(args).unwrap();
+        }
     }
 
     fn argv(args: &[&str]) -> Vec<OsString> {
