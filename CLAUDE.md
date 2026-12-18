@@ -27,7 +27,7 @@ cargo build -p celo-reth   # Build single crate
 Requires: nightly Rust toolchain (for `cargo +nightly fmt`), `cargo-nextest`, `cargo-hack`.
 
 Excluded from workspace operations (`{{exclude_members}}` in the Justfile):
-`crates/kona/registry` and `examples/execution-fixture`.
+`examples/execution-fixture`.
 
 The workspace `default-members` are the three binaries in `bin/` — a bare
 `cargo build` builds those, not the whole workspace.
