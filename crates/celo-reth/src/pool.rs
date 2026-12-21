@@ -1996,6 +1996,7 @@ where
             transaction.inner.max_priority_fee_per_gas() >
                 Some(transaction.inner.max_fee_per_gas())
         {
+            CeloPoolMetrics::cip64_rejection("tip_above_fee_cap");
             let outcome = TransactionValidationOutcome::Invalid(
                 transaction,
                 InvalidTransactionError::TipAboveFeeCap.into(),
