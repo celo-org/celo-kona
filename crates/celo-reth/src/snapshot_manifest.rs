@@ -7,11 +7,10 @@
 //! # Why
 //!
 //! Celo Mainnet is a migrated chain: blocks `1..CEL2_MIGRATION_BLOCK_NUMBER` are header-only
-//! dummy placeholders imported via `import-celo-state` — they have no bodies. In v2 storage the
-//! transaction-lookup index lives in RocksDB, so a running node never advances the MDBX
-//! `TransactionLookup` stage checkpoint past its post-import value of `0`, even though the index
-//! itself is complete. The upstream publisher opens the source DB read-only and packages the MDBX
-//! verbatim, so the published snapshot ships `TransactionLookup = 0`.
+//! dummy placeholders — they have no bodies. A source datadir can have a `TransactionLookup` stage
+//! checkpoint of `0` even though its RocksDB transaction-lookup index is complete (#231). The
+//! upstream publisher opens the source DB read-only and packages the MDBX verbatim, so the
+//! published snapshot would ship `TransactionLookup = 0`.
 //!
 //! On restore, the pipeline sees that checkpoint, tries to *rebuild* tx-lookup from block 1, hits
 //! the header-only pre-migration gap, and dies with `ProviderError::BlockBodyIndicesNotFound(1)`
@@ -20,9 +19,7 @@
 //!
 //! Since the snapshot's data (and the shipped RocksDB tx-lookup index) is already complete through
 //! the snapshot block, advancing any lagging `MIGRATED_CHAIN_STAGES` checkpoint to that block is
-//! correct and makes the published snapshot bootable. This mirrors the reasoning in
-//! [`crate::celo_migrate_v2`], which likewise refuses to reset these stages to `0` on a migrated
-//! datadir.
+//! correct and makes the published snapshot bootable.
 
 use clap::Parser;
 use eyre::{Result, WrapErr};
@@ -33,12 +30,12 @@ use reth_stages_types::{StageCheckpoint, StageId};
 use std::path::{Path, PathBuf};
 use tracing::info;
 
-use crate::state_import::CELO_MAINNET_CHAIN_ID;
+use celo_revm::constants::CELO_MAINNET_CHAIN_ID;
 
 /// Pipeline stages that consume transaction bodies (or trie state derived from them) and therefore
 /// cannot be rebuilt over Celo's header-only pre-migration placeholder blocks. If any is shipped
 /// behind the snapshot block, a from-snapshot pipeline run rebuilds it from block 1 and fails with
-/// `BlockBodyIndicesNotFound(1)`. Matches the set protected by [`crate::celo_migrate_v2`].
+/// `BlockBodyIndicesNotFound(1)`.
 const MIGRATED_CHAIN_STAGES: [StageId; 6] = [
     StageId::SenderRecovery,
     StageId::TransactionLookup,

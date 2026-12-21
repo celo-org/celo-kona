@@ -270,7 +270,7 @@ mod tests {
     /// range.
     #[test]
     fn bedrock_block_marks_the_historical_rpc_range() {
-        use crate::state_import::CEL2_MIGRATION_BLOCK_NUMBER;
+        use crate::chainspec::CEL2_MIGRATION_BLOCK_NUMBER;
         use reth_optimism_forks::{OpHardfork, OpHardforks};
 
         let mainnet = CeloChainSpecParser::parse("celo").unwrap();
