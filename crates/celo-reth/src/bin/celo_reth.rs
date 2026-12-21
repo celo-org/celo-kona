@@ -841,7 +841,15 @@ mod tests {
     /// guard reads from the matches exist with the Celo `--chain-id` default.
     #[test]
     fn test_snapshot_manifest_parses_with_celo_chain_id_default() {
-        let default_argv = argv(&["celo-reth", "snapshot-manifest", "-d", "x", "-o", "y"]);
+        let default_argv = argv(&[
+            "celo-reth",
+            "snapshot-manifest",
+            "-d",
+            "x",
+            "-o",
+            "y",
+            "--log.stdout.format=json",
+        ]);
         let matches = celo_cli_command()
             .try_get_matches_from(&default_argv)
             .expect("snapshot-manifest must parse");

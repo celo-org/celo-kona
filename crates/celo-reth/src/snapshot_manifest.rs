@@ -17,7 +17,7 @@
 //! Live sync writes every stage checkpoint each time it persists blocks, so a node datadir has all
 //! of them at the tip. A lagging checkpoint only arises from stage operations outside live sync
 //! (a stage drop or unwind, or a snapshot download that reset the index stages). The guard reads
-//! the checkpoints read-only and never changes the source datadir.
+//! the checkpoints read-only and never writes the database.
 
 use eyre::{Result, WrapErr};
 use reth_db::{Database, mdbx::DatabaseArguments, open_db_read_only, tables};
@@ -44,7 +44,8 @@ const MIGRATED_CHAIN_STAGES: [StageId; 6] = [
 /// Checks that every `MIGRATED_CHAIN_STAGES` checkpoint in a Celo Mainnet source datadir has
 /// reached the snapshot block, and errors with the lagging stages otherwise.
 ///
-/// The snapshot block is `block_arg` (`--block`) if given, else the source's `Finish` checkpoint.
+/// The snapshot block is `block_arg` (`--block`) if given, else the source's `Finish` checkpoint. A
+/// `block_arg` above the `Finish` checkpoint is rejected.
 /// The source MDBX is opened read-only. Other chains have no header-only range, so for any other
 /// `chain_id` this returns `Ok` without touching the filesystem.
 pub fn ensure_migrated_stages_complete(
@@ -72,15 +73,18 @@ pub fn ensure_migrated_stages_complete(
             .map(|checkpoint| checkpoint.block_number))
     };
 
-    let snapshot_block = match block_arg {
-        Some(block) => block,
-        None => checkpoint_block(StageId::Finish)?.ok_or_else(|| {
-            eyre::eyre!(
-                "the source database at {} has no Finish stage checkpoint, so the snapshot block \
-                 is unknown; pass --block",
-                db_dir.display()
-            )
-        })?,
+    let snapshot_block = match (block_arg, checkpoint_block(StageId::Finish)?) {
+        (Some(block), Some(finish)) if block > finish => eyre::bail!(
+            "--block {block} is above the source's Finish stage checkpoint {finish}; refusing to \
+             publish a snapshot beyond the data the source datadir contains"
+        ),
+        (Some(block), _) => block,
+        (None, Some(finish)) => finish,
+        (None, None) => eyre::bail!(
+            "the source database at {} has no Finish stage checkpoint, so the snapshot block is \
+             unknown; pass --block",
+            db_dir.display()
+        ),
     };
 
     let mut lagging = Vec::new();
@@ -93,10 +97,10 @@ pub fn ensure_migrated_stages_complete(
     if !lagging.is_empty() {
         eyre::bail!(
             "refusing to publish a snapshot at block {snapshot_block}: stage checkpoints behind \
-             the snapshot block: {}. A snapshot shipped like this crashes on restore with \
-             BlockBodyIndicesNotFound(1), because the pipeline rebuilds each lagging stage across \
-             the header-only pre-migration blocks. The source must be a node datadir that has \
-             persisted blocks through live sync since any manual stage operation.",
+             the snapshot block: {}. A node restored from this snapshot re-runs each lagging stage \
+             from its checkpoint, and a checkpoint inside the header-only pre-migration blocks \
+             makes that run fail with BlockBodyIndicesNotFound(1). The source must be a node \
+             datadir that has persisted blocks through live sync since any manual stage operation.",
             lagging.join(", ")
         );
     }
@@ -118,16 +122,21 @@ mod tests {
 
     const FINISH_BLOCK: u64 = 100;
 
-    /// Creates a datadir whose `db/` holds exactly the given stage checkpoints.
-    fn datadir_with_checkpoints(checkpoints: &[(StageId, u64)]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let db = init_db(dir.path().join("db"), DatabaseArguments::default()).unwrap();
+    /// Writes exactly the given stage checkpoints to a new database at `db_dir`.
+    fn write_checkpoints(db_dir: &Path, checkpoints: &[(StageId, u64)]) {
+        let db = init_db(db_dir, DatabaseArguments::default()).unwrap();
         let tx = db.tx_mut().unwrap();
         for (stage, block) in checkpoints {
             tx.put::<tables::StageCheckpoints>(stage.to_string(), StageCheckpoint::new(*block))
                 .unwrap();
         }
         tx.commit().unwrap();
+    }
+
+    /// Creates a datadir whose `db/` holds exactly the given stage checkpoints.
+    fn datadir_with_checkpoints(checkpoints: &[(StageId, u64)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        write_checkpoints(&dir.path().join("db"), checkpoints);
         dir
     }
 
@@ -156,6 +165,11 @@ mod tests {
             .filter(|(stage, _)| *stage != StageId::Finish)
             .collect();
         check(&datadir_with_checkpoints(&without_finish), Some(FINISH_BLOCK)).unwrap();
+
+        // The source path may be the database directory itself.
+        let db_dir = tempfile::tempdir().unwrap();
+        write_checkpoints(db_dir.path(), &complete_checkpoints());
+        check(&db_dir, None).unwrap();
     }
 
     #[test]
@@ -181,13 +195,6 @@ mod tests {
         let err = check(&datadir_with_checkpoints(&without_merkle), None).unwrap_err().to_string();
         assert!(err.contains("MerkleExecute at block 0"), "unexpected error: {err}");
         assert!(!err.contains("TransactionLookup"), "unexpected error: {err}");
-
-        // An explicit `--block` above the tip leaves every stage behind it.
-        let dir = datadir_with_checkpoints(&complete_checkpoints());
-        let err = check(&dir, Some(FINISH_BLOCK + 1)).unwrap_err().to_string();
-        for stage in MIGRATED_CHAIN_STAGES {
-            assert!(err.contains(&format!("{stage} at block 100")), "unexpected error: {err}");
-        }
     }
 
     #[test]
@@ -199,6 +206,14 @@ mod tests {
             .collect();
         let err = check(&datadir_with_checkpoints(&without_finish), None).unwrap_err().to_string();
         assert!(err.contains("no Finish stage checkpoint"), "unexpected error: {err}");
+
+        // An explicit `--block` above the `Finish` checkpoint.
+        let dir = datadir_with_checkpoints(&complete_checkpoints());
+        let err = check(&dir, Some(FINISH_BLOCK + 1)).unwrap_err().to_string();
+        assert!(
+            err.contains("--block 101 is above the source's Finish stage checkpoint 100"),
+            "unexpected error: {err}"
+        );
 
         // A datadir without a database.
         let empty = tempfile::tempdir().unwrap();

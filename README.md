@@ -85,9 +85,9 @@ On top of the op-reth command set, `celo-reth` adds reth's `download` and `snaps
 adapted to Celo Mainnet's migration from an L1: blocks below the migration height are header-only
 placeholders, so a node cannot rebuild an index from block 1. `download` moves the
 `TransactionLookup` checkpoint to the migration block when the snapshot ships without that index.
-`snapshot-manifest` opens the source datadir read-only and refuses to publish it if a stage
-checkpoint is behind the snapshot block. `celo-reth --help` doesn't list these two; run
-`celo-reth <command> --help`.
+On Celo Mainnet, `snapshot-manifest` first reads the source database read-only and refuses to
+publish it if a migrated-chain stage checkpoint is behind the snapshot block. `celo-reth --help`
+doesn't list these two; run `celo-reth <command> --help`.
 
 ## Development
 
