@@ -2970,6 +2970,20 @@ mod tests {
         );
     }
 
+    /// Fee currency that logs the called selector as its only topic, then returns `0xffffffff`,
+    /// which is enough when read as a balance. It moves no balances.
+    const LOGGING_FEE_CURRENCY_CODE: Bytes =
+        bytes!("60003560e01c60006000a163ffffffff60005260206000f3");
+
+    fn code_account(code: Bytes) -> AccountInfo {
+        let code = Bytecode::new_raw(code);
+        AccountInfo {
+            code_hash: code.hash_slow(),
+            code: Some(code),
+            ..Default::default()
+        }
+    }
+
     /// The result carries every log the receipt needs, in order: debit, main call, credit. A
     /// reverting or halting main call drops only its own.
     #[rstest]
@@ -2983,21 +2997,10 @@ mod tests {
         let sender = address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         let beneficiary = address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         let emitter = address!("0xcccccccccccccccccccccccccccccccccccccccc");
-        let account = |code| {
-            let code = Bytecode::new_raw(code);
-            AccountInfo {
-                code_hash: code.hash_slow(),
-                code: Some(code),
-                ..Default::default()
-            }
-        };
 
         let mut db = make_celo_test_db_with_fee_currency(sender, U256::ZERO);
-        // Fee currency that logs the called selector as its only topic, then returns
-        // `0xffffffff`, which is enough when read as a balance.
-        let fee_currency_code = bytes!("60003560e01c60006000a163ffffffff60005260206000f3");
-        db.insert_account_info(TEST_FEE_CURRENCY, account(fee_currency_code));
-        db.insert_account_info(emitter, account(code));
+        db.insert_account_info(TEST_FEE_CURRENCY, code_account(LOGGING_FEE_CURRENCY_CODE));
+        db.insert_account_info(emitter, code_account(code));
 
         let mut evm = build_cip64_evm(
             db,
@@ -3186,6 +3189,38 @@ mod tests {
              (balance {final_balance} != original {fc_balance}); the rollbackable debit \
              must be reverted when a later rejection check fails"
         );
+    }
+
+    /// Rejecting a CIP-64 tx must also roll back the debit's logs: the block builder reuses the
+    /// journal, so a leaked log could land in the next transaction's receipt.
+    #[test]
+    fn rejected_cip64_tx_drops_the_debit_logs() {
+        let sender = address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let beneficiary = address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+        let mut db = make_celo_test_db_with_fee_currency(sender, U256::ZERO);
+        db.insert_account_info(TEST_FEE_CURRENCY, code_account(LOGGING_FEE_CURRENCY_CODE));
+
+        // Nonce 1 on a fresh account is too high, a check that runs after the debit.
+        let mut evm = build_cip64_evm(
+            db,
+            sender,
+            beneficiary,
+            1,
+            TxKind::Call(Address::ZERO),
+            100_000,
+            100,
+            10,
+            1,
+        );
+        let handler =
+            CeloHandler::<_, EVMError<_, OpTransactionError>, EthFrame<EthInterpreter>>::new();
+        // Not `handler.run`: its `catch_error` discards the journal, hiding a leak from here.
+        let err = handler
+            .validate_against_state_and_deduct_caller(&mut evm, &mut Default::default())
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("NonceTooHigh"), "{err:?}");
+        assert_eq!(evm.ctx().journal_ref().logs, []);
     }
 
     // -----------------------------------------------------------------------
