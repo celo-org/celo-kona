@@ -18,7 +18,7 @@ use celo_reth::{
         celo_admin_module, celo_fee_history_module, celo_gas_price_module, celo_tx_module,
         make_celo_fee_api,
     },
-    snapshot_manifest::CeloSnapshotManifestCommand,
+    snapshot_manifest::ensure_migrated_stages_complete,
 };
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use futures_util::FutureExt;
@@ -26,7 +26,7 @@ use reth_chainspec::EthChainSpec;
 use reth_cli_commands::{
     common::EnvironmentArgs,
     db,
-    download::{DownloadCommand, DownloadDefaults},
+    download::{DownloadCommand, DownloadDefaults, manifest_cmd::SnapshotManifestCommand},
     p2p, prune, re_execute, stage,
 };
 use reth_cli_runner::CliRunner;
@@ -50,7 +50,7 @@ use reth_optimism_trie::{OpProofsStorage, db::MdbxProofsStorage};
 use reth_rpc_server_types::RethRpcModule;
 use reth_tasks::TaskExecutor;
 use reth_tracing::{Layers, TracingGuards};
-use std::{collections::HashMap, ffi::OsString, sync::Arc, time::Duration};
+use std::{collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -129,10 +129,12 @@ enum CeloCommand {
     /// lists available Celo snapshots from `snapshots.celo.org`.
     #[command(name = DOWNLOAD)]
     Download(Box<DownloadCommand<CeloChainSpecParser>>),
-    /// Generate a chunked snapshot manifest from a local datadir (publisher tool).
-    /// Defaults `--chain-id` to Celo Mainnet (42220).
+    /// Generate a chunked snapshot manifest from a local datadir (publisher tool). This is reth's
+    /// `snapshot-manifest` with `--chain-id` defaulting to Celo Mainnet (42220). On Celo Mainnet
+    /// it first checks the source datadir's stage checkpoints (read-only) and refuses to publish
+    /// a snapshot that could not be restored.
     #[command(name = SNAPSHOT_MANIFEST)]
-    SnapshotManifest(Box<CeloSnapshotManifestCommand>),
+    SnapshotManifest(Box<SnapshotManifestCommand>),
     /// Manage storage of historical proofs in expanded trie db in fault proof window.
     #[command(name = PROOFS)]
     Proofs(Box<op_proofs::Command<CeloChainSpecParser>>),
@@ -550,9 +552,22 @@ fn run_celo_subcommand(mut cli: CeloCli, matches: &ArgMatches) -> eyre::Result<(
                 }
             })
         }
-        // Snapshot manifest generation is synchronous: it reconciles lagging migrated-chain
-        // stage checkpoints (MDBX read-write), then tars static files. No runtime needed.
-        CeloCommand::SnapshotManifest(cmd) => cmd.execute(),
+        // Snapshot manifest generation is synchronous, so it needs no runtime. The upstream
+        // command keeps its arguments private, so the checkpoint guard reads them from the
+        // matches.
+        CeloCommand::SnapshotManifest(cmd) => {
+            let manifest_matches = matches
+                .subcommand_matches(SNAPSHOT_MANIFEST)
+                .expect("snapshot-manifest subcommand matches present");
+            let source_datadir = manifest_matches
+                .get_one::<PathBuf>("source_datadir")
+                .expect("--source-datadir is required");
+            let chain_id =
+                *manifest_matches.get_one::<u64>("chain_id").expect("--chain-id has a default");
+            let block = manifest_matches.get_one::<u64>("block").copied();
+            ensure_migrated_stages_complete(source_datadir, chain_id, block)?;
+            cmd.execute()
+        }
         CeloCommand::Proofs(cmd) => {
             let runtime = runner.runtime();
             runner.run_blocking_until_ctrl_c(cmd.execute::<CeloNode>(runtime))
@@ -820,6 +835,43 @@ mod tests {
         let matches = celo_cli_command().try_get_matches_from(&argv).expect("proofs must parse");
         let cli = CeloCli::from_arg_matches(&matches).expect("proofs must parse");
         assert!(matches!(cli.command, CeloCommand::Proofs(_)));
+    }
+
+    /// `snapshot-manifest` parses into the upstream command, and the argument ids the checkpoint
+    /// guard reads from the matches exist with the Celo `--chain-id` default.
+    #[test]
+    fn test_snapshot_manifest_parses_with_celo_chain_id_default() {
+        let default_argv = argv(&["celo-reth", "snapshot-manifest", "-d", "x", "-o", "y"]);
+        let matches = celo_cli_command()
+            .try_get_matches_from(&default_argv)
+            .expect("snapshot-manifest must parse");
+        let cli = CeloCli::from_arg_matches(&matches).expect("snapshot-manifest must parse");
+        assert!(matches!(cli.command, CeloCommand::SnapshotManifest(_)));
+
+        let manifest_matches = matches.subcommand_matches(SNAPSHOT_MANIFEST).unwrap();
+        assert_eq!(
+            manifest_matches.get_one::<PathBuf>("source_datadir"),
+            Some(&PathBuf::from("x"))
+        );
+        assert_eq!(manifest_matches.get_one::<u64>("chain_id"), Some(&42220));
+        assert_eq!(manifest_matches.get_one::<u64>("block"), None);
+
+        let explicit_argv = argv(&[
+            "celo-reth",
+            "snapshot-manifest",
+            "-d",
+            "x",
+            "-o",
+            "y",
+            "--chain-id",
+            "1",
+            "--block",
+            "7",
+        ]);
+        let matches = celo_cli_command().try_get_matches_from(&explicit_argv).unwrap();
+        let manifest_matches = matches.subcommand_matches(SNAPSHOT_MANIFEST).unwrap();
+        assert_eq!(manifest_matches.get_one::<u64>("chain_id"), Some(&1));
+        assert_eq!(manifest_matches.get_one::<u64>("block"), Some(&7));
     }
 
     #[test]

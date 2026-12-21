@@ -2520,7 +2520,6 @@ dependencies = [
  "reth-eth-wire-types",
  "reth-evm",
  "reth-execution-types",
- "reth-fs-util",
  "reth-node-api",
  "reth-node-builder",
  "reth-node-core",

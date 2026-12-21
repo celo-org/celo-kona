@@ -83,8 +83,11 @@ A bare `cargo build` builds the three fault-proof binaries instead: they are the
 
 On top of the op-reth command set, `celo-reth` adds reth's `download` and `snapshot-manifest`,
 adapted to Celo Mainnet's migration from an L1: blocks below the migration height are header-only
-placeholders, so any upstream path that rebuilds an index from block 1 has to be taught where the
-real history starts. `celo-reth --help` doesn't list these two; run `celo-reth <command> --help`.
+placeholders, so a node cannot rebuild an index from block 1. `download` moves the
+`TransactionLookup` checkpoint to the migration block when the snapshot ships without that index.
+`snapshot-manifest` opens the source datadir read-only and refuses to publish it if a stage
+checkpoint is behind the snapshot block. `celo-reth --help` doesn't list these two; run
+`celo-reth <command> --help`.
 
 ## Development
 
