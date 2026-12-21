@@ -1990,8 +1990,11 @@ where
     {
         // The inner validator's `TipAboveFeeCap` check reads rounded-down
         // native fees, which can collapse a CIP-64 `tip > cap` to equality.
-        // celo-revm compares the raw values, so check those here.
-        if transaction.inner.max_priority_fee_per_gas() > Some(transaction.inner.max_fee_per_gas())
+        // celo-revm compares the raw values, so check those here. Native txs are
+        // left to the inner validator, whose earlier checks may penalize the peer.
+        if transaction.fee_currency().is_some() &&
+            transaction.inner.max_priority_fee_per_gas() >
+                Some(transaction.inner.max_fee_per_gas())
         {
             let outcome = TransactionValidationOutcome::Invalid(
                 transaction,
@@ -3059,12 +3062,8 @@ mod tests {
         }
     }
 
-    /// For a currency worth less than CELO, `tip = cap + 1` rounds to the same
-    /// native value as `cap`, which hides it from reth's `TipAboveFeeCap`
-    /// check. celo-revm compares raw values and would reject it in every block,
-    /// so the validator must reject it with upstream's error.
-    #[tokio::test]
-    async fn validator_rejects_cip64_tip_above_cap_hidden_by_rounding() {
+    /// The real validator chain over a genesis-only provider with no accounts.
+    fn validator_without_state() -> impl TransactionValidator<Transaction = CeloPoolTx> {
         use crate::{CeloEvmConfig, CeloPrimitives};
         use reth_optimism_chainspec::OP_MAINNET;
         use reth_optimism_txpool::OpTransactionValidator;
@@ -3083,7 +3082,7 @@ mod tests {
             )
             .build(InMemoryBlobStore::default()),
         );
-        let validator = CeloExchangeRateApplier::new(
+        CeloExchangeRateApplier::new(
             inner,
             client,
             Address::ZERO,
@@ -3096,8 +3095,16 @@ mod tests {
             Arc::new(OnceLock::from(
                 Arc::new(|_, _, _, _| (U256::ZERO, U256::ZERO)) as PooledFcCostsFn
             )),
-        );
+        )
+    }
 
+    /// For a currency worth less than CELO, `tip = cap + 1` rounds to the same
+    /// native value as `cap`, which hides it from reth's `TipAboveFeeCap`
+    /// check. celo-revm compares raw values and would reject it in every block,
+    /// so the validator must reject it with upstream's error.
+    #[tokio::test]
+    async fn validator_rejects_cip64_tip_above_cap_hidden_by_rounding() {
+        let validator = validator_without_state();
         let rate = ExchangeRate { numerator: 13, denominator: 1 };
         let max_fee = 13 * 1_000_000_000;
         assert_eq!(
@@ -3122,6 +3129,26 @@ mod tests {
                 )
             ),
             "tip above cap must be rejected: {outcome:?}"
+        );
+    }
+
+    /// reth checks the gas limit, which penalizes the peer, before
+    /// `TipAboveFeeCap`, which does not. The raw CIP-64 check must not preempt
+    /// that for native txs.
+    #[tokio::test]
+    async fn validator_keeps_inner_check_order_for_native_tip_above_cap() {
+        let tx = make_test_tx(None, u64::MAX, 1, 2, Address::with_last_byte(1));
+        let outcome =
+            validator_without_state().validate_transaction(TransactionOrigin::External, tx).await;
+        assert!(
+            matches!(
+                outcome,
+                TransactionValidationOutcome::Invalid(
+                    _,
+                    InvalidPoolTransactionError::ExceedsGasLimit(..)
+                )
+            ),
+            "gas limit must be checked first: {outcome:?}"
         );
     }
 
