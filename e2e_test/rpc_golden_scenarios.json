@@ -415,8 +415,8 @@
             "calls": [
               {
                 "from": "@ACC@",
-                "to": "@DEAD@",
-                "value": "0x1",
+                "to": "@TOKEN@",
+                "data": "@ERC20_DATA@",
                 "gas": "0x30d40",
                 "feeCurrency": "@FEE_CURRENCY@",
                 "maxFeePerGas": "0xba43b7400",
@@ -430,7 +430,7 @@
       "0x0"
     ],
     "filter": "[.[] | {number, gasUsed, baseFeePerGas, calls: [.calls[] | {status, gasUsed, returnData, error, logs: [.logs[] | del(.blockHash, .blockTimestamp)]}]}]",
-    "note": "validation=true keeps the base fee and the balance checks live; the visible effect is the non-zero baseFeePerGas in the synthesized block. The fee debit runs outside the call frame, so it contributes no entry to this response's `logs` \u2014 its Transfer events are pinned by the mined receipt goldens instead."
+    "note": "validation=true keeps the base fee and the balance checks live; the visible effects are the non-zero baseFeePerGas in the synthesized block and the fee credit Transfer events that follow the call's own in `logs` (this token's debit emits none). A failed call reports no logs at all: reth drops them, although a mined receipt keeps the fee logs."
   },
   {
     "name": "simulateV1_two_blocks",

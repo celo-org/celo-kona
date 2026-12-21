@@ -40,7 +40,7 @@ use revm::{
     interpreter::{GasTracker, InitialAndFloorGas, InterpreterResult, interpreter::EthInterpreter},
     primitives::U256,
 };
-use std::{boxed::Box, format, string::ToString, vec::Vec};
+use std::{boxed::Box, format, string::ToString};
 use tracing::{info, trace, warn};
 
 /// Transactions with wrong chain IDs that were accepted historically due to a bug in
@@ -374,7 +374,7 @@ where
             .cip64_max_allowed_gas_cost(evm, fee_currency)?
             .saturating_sub(debit_gas_spent);
 
-        let (logs, credit_gas_spent) = erc20::credit_gas_fees(
+        let (credit_logs, credit_gas_spent) = erc20::credit_gas_fees(
             evm,
             fee_currency.unwrap(),
             caller,
@@ -394,10 +394,10 @@ where
             }
         })?;
 
-        // Collect logs from the system call to be included in the final receipt
+        evm.ctx().journal_mut().logs.extend(credit_logs);
+
         let info = evm.ctx().tx.cip64_tx_info.as_mut().unwrap();
         info.credit_gas_spent = credit_gas_spent;
-        info.logs_post = logs;
         self.log_and_warn_gas_cost(evm, fee_currency)?;
         Ok(())
     }
@@ -578,16 +578,10 @@ where
 
         let max_allowed_gas_cost = self.cip64_max_allowed_gas_cost(evm, fee_currency)?;
 
-        // The debit's system call records its own logs as `Cip64Info::logs_pre` (via
-        // `post_execution::output`'s `take_logs`, captured below). `run_system_call_no_commit`
-        // detaches and restores the enclosing transaction's logs around the call, so the debit's
-        // `take_logs` sees only its own logs regardless of what the enclosing tx has emitted —
-        // no ordering precondition on this call site is required.
-
         // For CIP-64 transactions, deduct gas from the fee currency by calling erc20::debit_gas_fees.
         // Note: load_fee_currency_context() already advanced the journal transaction_id after
         // context loading, so the accounts and storage slots it warmed now read cold here.
-        let (logs, debit_gas_spent) = erc20::debit_gas_fees(
+        let (debit_logs, debit_gas_spent) = erc20::debit_gas_fees(
             evm,
             fee_currency_addr,
             caller_addr,
@@ -603,14 +597,15 @@ where
             }
         })?;
 
+        // Journaled before the main call's checkpoint, so the debit's logs survive a revert.
+        evm.ctx().journal_mut().logs.extend(debit_logs);
+
         // `Cip64Info` and `CeloTransaction::effective_gas_price` are serialized public
         // types; we narrow back to `u128` at this boundary rather than widening them.
         let tx = &mut evm.ctx().tx;
         tx.cip64_tx_info = Some(Cip64Info {
             debit_gas_spent,
             credit_gas_spent: 0,
-            logs_pre: logs,
-            logs_post: Vec::new(),
             base_fee_in_erc20: Some(base_fee_in_erc20.into_inner()),
         });
         tx.effective_gas_price = Some(effective_gas_price.into_inner());
@@ -947,12 +942,6 @@ where
             revm::handler::post_execution::output(evm.ctx(), frame_result, result_gas)
                 .map_haltreason(OpHaltReason::Base);
 
-        // CIP64 NOTE:
-        // The ExecutionResult class does not allow logs to be passed in for revert results.
-        // As the cip64 debit/credit generate logs, our reverts must have those due to gas payment.
-        // So, instead of modifying only the success results here (to contain those logs),
-        // both cases are handled in the receipts_builder (alloy-celo-evm)
-
         if exec_result.is_halt() {
             // Post-regolith, if the transaction is a deposit transaction and it halts,
             // we bubble up to the global return handler. The mint value will be persisted
@@ -977,11 +966,11 @@ where
     /// [`call_read_only`](crate::contracts::core_contracts::call_read_only) an actual
     /// read-only call.
     ///
-    /// This is the trait-default [`Handler::run_system_call`] with two Celo tweaks: the
+    /// This is the trait-default [`Handler::run_system_call`] with one Celo tweak: the
     /// `no_commit` flag makes [`Self::execution_result`] skip `commit_tx` (the rest of its
-    /// teardown — L1-cost cache, local context, frame stack — still runs), and the enclosing
-    /// transaction's logs are detached around the call. Delegating rather than hand-copying the
-    /// trait body removes the per-revm-bump re-diff burden the old inlined copy carried.
+    /// teardown — L1-cost cache, local context, frame stack — still runs). Delegating rather
+    /// than hand-copying the trait body removes the per-revm-bump re-diff burden the old inlined
+    /// copy carried.
     ///
     /// On its own this method *keeps* the call's effects; the caller must bracket it with
     /// `checkpoint` / `checkpoint_revert` to discard them.
@@ -994,34 +983,10 @@ where
         // (`run_system_tx`), so this flag never leaks into a committing call.
         self.no_commit = true;
 
-        // Detach the enclosing transaction's logs for the duration of the call. Building the
-        // result runs `post_execution::output`, which `take_logs()` (a `mem::take`) the *whole*
-        // journal logs buffer into this call's `ExecutionResult`; without setting the enclosing
-        // buffer aside first, it would sweep up the enclosing tx's already-emitted logs. Because
-        // `checkpoint_revert` can only truncate logs — never restore ones taken before it — this
-        // isolation must live here, unconditionally for every no-commit caller, rather than in
-        // each caller. The call's own logs still flow into its `ExecutionResult` (which the
-        // CIP-64 debit records as `logs_pre`); only the enclosing buffer is set aside and
-        // restored below.
-        let saved_logs = core::mem::take(&mut evm.ctx().journal_mut().logs);
-
         let result = self.run_system_call(evm);
 
         // Reset `no_commit` so it can never leak into a committing call.
         self.no_commit = false;
-
-        // On success `post_execution::output` took the call's logs into the result, so the
-        // buffer is empty; assert before restoring so a future revm change to the take-logs
-        // contract fails loudly instead of silently dropping the enclosing tx's logs.
-        debug_assert!(
-            result.is_err() || evm.ctx().journal_ref().logs.is_empty(),
-            "system call left logs in the journal; restoring would drop the enclosing tx's logs"
-        );
-
-        // Reattach the enclosing transaction's logs, discarding anything this call left in the
-        // buffer (captured in the result on success; unwanted on the error path). Any enclosing
-        // `checkpoint_revert` then operates on the enclosing logs alone.
-        evm.ctx().journal_mut().logs = saved_logs;
 
         result
     }
@@ -1464,8 +1429,8 @@ mod tests {
         database_interface::EmptyDB,
         handler::EthFrame,
         interpreter::{CallOutcome, Gas, InstructionResult, InterpreterResult},
-        primitives::{Address, B256, Bytes, bytes},
-        state::AccountInfo,
+        primitives::{Address, B256, Bytes, Log, bytes},
+        state::{AccountInfo, Bytecode},
     };
     use rstest::rstest;
 
@@ -3003,9 +2968,64 @@ mod tests {
             total_raw <= 150_000,
             "Total debit+credit gas ({total_raw}) should be within intrinsic budget (150_000)"
         );
+    }
 
-        // Credit should generate Transfer event logs (from sender refund + tip/base to recipients)
-        assert!(!info.logs_post.is_empty(), "Credit should generate logs");
+    /// Fee currency that logs the called selector as its only topic, then returns `0xffffffff`,
+    /// which is enough when read as a balance. It moves no balances.
+    const LOGGING_FEE_CURRENCY_CODE: Bytes =
+        bytes!("60003560e01c60006000a163ffffffff60005260206000f3");
+
+    fn code_account(code: Bytes) -> AccountInfo {
+        let code = Bytecode::new_raw(code);
+        AccountInfo {
+            code_hash: code.hash_slow(),
+            code: Some(code),
+            ..Default::default()
+        }
+    }
+
+    /// The result carries every log the receipt needs, in order: debit, main call, credit. A
+    /// reverting or halting main call drops only its own.
+    #[rstest]
+    #[case::success(bytes!("60006000a000"), true)] // LOG0, STOP
+    #[case::revert(bytes!("60006000a060006000fd"), false)] // LOG0, REVERT
+    #[case::halt(bytes!("60006000a0fe"), false)] // LOG0, INVALID
+    fn test_cip64_result_logs_are_debit_main_credit(#[case] code: Bytes, #[case] success: bool) {
+        use crate::contracts::erc20::IFeeCurrencyERC20::{creditGasFeesCall, debitGasFeesCall};
+        use alloy_sol_types::SolCall;
+
+        let sender = address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let beneficiary = address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let emitter = address!("0xcccccccccccccccccccccccccccccccccccccccc");
+
+        let mut db = make_celo_test_db_with_fee_currency(sender, U256::ZERO);
+        db.insert_account_info(TEST_FEE_CURRENCY, code_account(LOGGING_FEE_CURRENCY_CODE));
+        db.insert_account_info(emitter, code_account(code));
+
+        let mut evm = build_cip64_evm(
+            db,
+            sender,
+            beneficiary,
+            0,
+            TxKind::Call(emitter),
+            200_000,
+            100,
+            10,
+            1,
+        );
+        let result = evm.replay().unwrap().result;
+        assert_eq!(result.is_success(), success, "{result:?}");
+
+        let fee_log = |selector: [u8; 4]| {
+            let topic = B256::left_padding_from(&selector);
+            Log::new_unchecked(TEST_FEE_CURRENCY, std::vec![topic], Bytes::new())
+        };
+        let mut expected = std::vec![fee_log(debitGasFeesCall::SELECTOR)];
+        if success {
+            expected.push(Log::new_unchecked(emitter, std::vec![], Bytes::new()));
+        }
+        expected.push(fee_log(creditGasFeesCall::SELECTOR));
+        assert_eq!(result.logs(), expected);
     }
 
     /// Regression test for a storage-warmth leak from fee-currency context loading.
@@ -3169,6 +3189,38 @@ mod tests {
              (balance {final_balance} != original {fc_balance}); the rollbackable debit \
              must be reverted when a later rejection check fails"
         );
+    }
+
+    /// Rejecting a CIP-64 tx must also roll back the debit's logs: the block builder reuses the
+    /// journal, so a leaked log could land in the next transaction's receipt.
+    #[test]
+    fn rejected_cip64_tx_drops_the_debit_logs() {
+        let sender = address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let beneficiary = address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+        let mut db = make_celo_test_db_with_fee_currency(sender, U256::ZERO);
+        db.insert_account_info(TEST_FEE_CURRENCY, code_account(LOGGING_FEE_CURRENCY_CODE));
+
+        // Nonce 1 on a fresh account is too high, a check that runs after the debit.
+        let mut evm = build_cip64_evm(
+            db,
+            sender,
+            beneficiary,
+            1,
+            TxKind::Call(Address::ZERO),
+            100_000,
+            100,
+            10,
+            1,
+        );
+        let handler =
+            CeloHandler::<_, EVMError<_, OpTransactionError>, EthFrame<EthInterpreter>>::new();
+        // Not `handler.run`: its `catch_error` discards the journal, hiding a leak from here.
+        let err = handler
+            .validate_against_state_and_deduct_caller(&mut evm, &mut Default::default())
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("NonceTooHigh"), "{err:?}");
+        assert_eq!(evm.ctx().journal_ref().logs, []);
     }
 
     // -----------------------------------------------------------------------

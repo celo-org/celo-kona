@@ -203,12 +203,13 @@ where
 
 /// Shared body of [`call`] (`commit == true`) and [`call_no_commit`] (`commit == false`).
 ///
-/// Runs the target as a system sub-transaction and restores the surrounding tx env either
-/// way. `commit` selects both the entry point (committing vs. non-committing system call) and
-/// the teardown: the committing path additionally clears transient storage and restores
-/// `transaction_id` (matching upstream `commit_tx`'s per-tx cleanup), while the non-committing
-/// path leaves both for the enclosing checkpoint to own. Keeping the two paths in one function
-/// removes a divergence point in consensus-relevant code.
+/// Runs the target as a system sub-transaction and restores the surrounding tx env and logs
+/// either way; the call's own logs are only in the returned result. `commit` selects both the
+/// entry point (committing vs. non-committing system call) and the teardown: the committing
+/// path additionally clears transient storage and restores `transaction_id` (matching upstream
+/// `commit_tx`'s per-tx cleanup), while the non-committing path leaves both for the enclosing
+/// checkpoint to own. Keeping the two paths in one function removes a divergence point in
+/// consensus-relevant code.
 fn call_inner<DB, INSP, P>(
     evm: &mut CeloEvm<DB, INSP, P>,
     address: Address,
@@ -226,6 +227,9 @@ where
     // committing teardown restores below.
     let prev_tx = core::mem::take(&mut evm.ctx().tx);
     let prev_transaction_id = evm.ctx().journal_ref().transaction_id;
+    // Building the call's result takes the *whole* journal log buffer, so set the enclosing
+    // transaction's logs aside. `checkpoint_revert` can only truncate logs, not restore them.
+    let prev_logs = core::mem::take(&mut evm.ctx().journal_mut().logs);
 
     let call_result = match (commit, gas_limit) {
         (true, Some(limit)) => evm.transact_system_call_with_gas_limit(address, calldata, limit),
@@ -236,8 +240,16 @@ where
         (false, None) => evm.system_call_one_no_commit(address, calldata),
     };
 
-    // Restore the original transaction context.
+    // On success the call's logs moved into its result. Fail loudly if a revm change leaves
+    // them in the journal, where the restore below would drop them.
+    debug_assert!(
+        call_result.is_err() || evm.ctx().journal_ref().logs.is_empty(),
+        "system call left logs in the journal"
+    );
+
+    // Restore the original transaction context and logs.
     evm.ctx().set_tx(prev_tx);
+    evm.ctx().journal_mut().logs = prev_logs;
 
     if commit {
         // Committing teardown, matching upstream `commit_tx`'s per-tx cleanup.
@@ -255,8 +267,8 @@ where
 ///
 /// The committing [`call`] ends in `commit_tx`, whose `journal.clear()` empties the revert
 /// log — making the call's state changes irreversible for the surrounding transaction. This
-/// variant skips that, leaving the call's writes, warmed accounts/slots, transient storage,
-/// and logs in the journal so a surrounding `checkpoint` / `checkpoint_revert` can undo them.
+/// variant skips that, leaving the call's writes, warmed accounts/slots and transient storage
+/// in the journal so a surrounding `checkpoint` / `checkpoint_revert` can undo them.
 ///
 /// It restores the surrounding transaction's tx env (the system call overwrote it) but,
 /// unlike [`call`], does **not** clear transient storage or restore `transaction_id`:
@@ -970,12 +982,12 @@ pub(crate) mod tests {
     const LOG_STUB_BYTECODE: &[u8] = &hex!("60006000a0602a60005260206000f3");
     const LOG_STUB_ADDR: Address = address!("0x00000000000000000000000000000000000000bb");
 
-    /// A `call_read_only` target's logs must not leak into the enclosing transaction, and
-    /// the enclosing transaction's already-emitted logs must survive the call. This guards
-    /// the log-isolation fix: `post_execution::output` `take_logs()` the whole buffer, so
-    /// without the save/restore the surrounding tx's logs would be silently dropped.
-    #[test]
-    fn test_call_read_only_isolates_logs() {
+    /// A target's logs must not leak into the enclosing transaction, and the enclosing
+    /// transaction's already-emitted logs must survive the call. `post_execution::output`
+    /// takes the whole buffer, so without the save/restore in `call_inner` the surrounding
+    /// tx's logs would be silently dropped.
+    #[rstest::rstest]
+    fn test_calls_isolate_logs(#[values(true, false)] read_only: bool) {
         let bytecode = Bytecode::new_raw(LOG_STUB_BYTECODE.into());
         let mut db = InMemoryDB::default();
         db.insert_account_info(
@@ -999,20 +1011,24 @@ pub(crate) mod tests {
             Bytes::new(),
         ));
 
-        let (_out, call_logs, _) =
-            call_read_only(&mut evm, LOG_STUB_ADDR, Bytes::new(), None).expect("call ok");
+        let result = if read_only {
+            call_read_only(&mut evm, LOG_STUB_ADDR, Bytes::new(), None)
+        } else {
+            call(&mut evm, LOG_STUB_ADDR, Bytes::new(), None)
+        };
+        let (_out, call_logs, _) = result.expect("call ok");
 
-        // The read-only target's own log is returned to the caller...
+        // The target's own log is returned to the caller...
         assert_eq!(call_logs.len(), 1, "the target emitted one LOG0");
         assert_eq!(call_logs[0].address, LOG_STUB_ADDR);
 
-        // ...but it is rolled back out of the shared journal, and the surrounding
+        // ...but it is not left in the shared journal, and the surrounding
         // transaction's sentinel log is preserved (not stolen by the call's take_logs).
         let journal_logs_len = evm.ctx().journal_ref().logs.len();
         let first_log_addr = evm.ctx().journal_ref().logs[0].address;
         assert_eq!(
             journal_logs_len, 1,
-            "surrounding logs preserved and the read-only target's log reverted"
+            "only the surrounding transaction's log is left"
         );
         assert_eq!(first_log_addr, sentinel_addr);
     }
