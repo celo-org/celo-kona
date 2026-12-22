@@ -5,7 +5,7 @@
 //! and `OpEthApiBuilder`.
 
 use crate::{
-    primitives::{CeloPrimitives, CeloTransactionSigned},
+    primitives::{CeloBlock, CeloPrimitives, CeloTransactionSigned},
     receipt::CeloReceipt,
 };
 use alloy_consensus::{ReceiptWithBloom, Transaction};
@@ -34,7 +34,7 @@ use reth_node_api::{FullNodeComponents, NodeTypes};
 use reth_node_builder::rpc::{EthApiBuilder, EthApiCtx};
 use reth_optimism_forks::OpHardforks;
 use reth_optimism_rpc::{OpEthApi, SequencerClient, eth::receipt::OpReceiptFieldsBuilder};
-use reth_primitives_traits::{SealedBlock, SealedHeaderFor, SignedTransaction};
+use reth_primitives_traits::{RecoveredBlock, SealedBlock, SealedHeaderFor, SignedTransaction};
 use reth_rpc_eth_api::{
     FullEthApiServer, RpcConvert, RpcConverter, RpcTypes,
     helpers::pending_block::BuildPendingEnv,
@@ -570,8 +570,8 @@ where
 // Fee-currency-aware gas price RPCs
 // ---------------------------------------------------------------------------
 
-/// Type alias for CeloBlock in RPC context.
-type CeloRpcBlock = alloy_rpc_types_eth::Block<CeloRpcTransaction, alloy_rpc_types_eth::Header>;
+/// A block and its receipts, as held by the Eth API cache.
+type CeloBlockAndReceipts = (Arc<RecoveredBlock<CeloBlock>>, Arc<Vec<CeloReceipt>>);
 /// Type-erased async closure.
 type AsyncFn<A, R> = Box<
     dyn Fn(A) -> Pin<Box<dyn Future<Output = jsonrpsee::core::RpcResult<R>> + Send>> + Send + Sync,
@@ -610,8 +610,9 @@ pub struct CeloFeeApi {
             > + Send
             + Sync,
     >,
-    block_by_number: AsyncFn<alloy_rpc_types_eth::BlockNumberOrTag, Option<CeloRpcBlock>>,
-    block_receipts: AsyncFn<alloy_eips::BlockId, Option<Vec<CeloTransactionReceipt>>>,
+    header_by_number:
+        AsyncFn<alloy_rpc_types_eth::BlockNumberOrTag, Option<alloy_rpc_types_eth::Header>>,
+    block_and_receipts: AsyncFn<alloy_eips::BlockId, Option<CeloBlockAndReceipts>>,
     send_transaction: AsyncFn<CeloTransactionRequest, alloy_primitives::B256>,
     sign_transaction_rpc: AsyncFn<CeloTransactionRequest, Bytes>,
     fill_transaction_rpc: AsyncFn<
@@ -728,9 +729,9 @@ impl CeloFeeApi {
         // the caller provided it (always in FC units for CIP-64) or we just
         // converted it above.
         if request.as_ref().max_fee_per_gas.is_none() {
-            let block =
-                (self.block_by_number)(alloy_rpc_types_eth::BlockNumberOrTag::Latest).await?;
-            let native_base_fee = block.and_then(|b| b.header.base_fee_per_gas).unwrap_or_default();
+            let header =
+                (self.header_by_number)(alloy_rpc_types_eth::BlockNumberOrTag::Latest).await?;
+            let native_base_fee = header.and_then(|h| h.base_fee_per_gas).unwrap_or_default();
             let base_fee_fc = scale_to_fc(NativeU256::new(U256::from(native_base_fee)), rate)
                 .ok_or_else(|| rate_overflow_error("maxFeePerGas default"))?;
             let tip_fc =
@@ -800,11 +801,11 @@ fn rate_overflow_error(method: &'static str) -> jsonrpsee_types::ErrorObjectOwne
 
 /// The rate a fee-currency CIP-64 tx was charged at: its receipt's fee-currency base fee
 /// over the block's native `base_fee`. `None` if either is missing or zero.
-fn charged_rate(receipt: &CeloTransactionReceipt, base_fee: u64) -> Option<RateU256> {
-    let CeloReceiptEnvelope::Cip64(receipt) = &receipt.inner.inner else {
+fn charged_rate(receipt: &CeloReceipt, base_fee: u64) -> Option<RateU256> {
+    let CeloReceipt::Cip64(receipt) = receipt else {
         return None;
     };
-    let base_fee_fc = receipt.receipt.base_fee.filter(|&fee| fee != 0)?;
+    let base_fee_fc = receipt.base_fee.filter(|&fee| fee != 0)?;
     (base_fee != 0)
         .then(|| RateU256 { numerator: U256::from(base_fee_fc), denominator: U256::from(base_fee) })
 }
@@ -993,7 +994,7 @@ pub fn celo_fee_history_module(api: Arc<CeloFeeApi>) -> jsonrpsee::RpcModule<Arc
 
     module
         .register_async_method("eth_feeHistory", |params, ctx, _| async move {
-            use alloy_consensus::Transaction;
+            use alloy_consensus::{BlockHeader, TxReceipt};
 
             let mut seq = params.sequence();
             let block_count: alloy_primitives::U64 = seq.next()?;
@@ -1024,41 +1025,26 @@ pub fn celo_fee_history_module(api: Arc<CeloFeeApi>) -> jsonrpsee::RpcModule<Arc
             let oldest_block = history.oldest_block;
             for (i, block_rewards) in rewards.iter_mut().enumerate() {
                 let block_num = oldest_block + i as u64;
-                let block_tag = alloy_rpc_types_eth::BlockNumberOrTag::Number(block_num);
 
-                // Upstream just read this block, so it can only be missing after a reorg.
-                // Skipping it would keep upstream's unconverted CIP-64 tips.
-                let block = (ctx.block_by_number)(block_tag).await?.ok_or_else(|| {
-                    jsonrpsee_types::ErrorObject::owned(
-                        RPC_SERVER_ERROR,
-                        format!("block {block_num} not found"),
-                        None::<()>,
-                    )
-                })?;
+                // Missing after a reorg, or if the receipts are pruned. Skipping the block would
+                // keep upstream's unconverted CIP-64 tips.
+                let (block, receipts) =
+                    (ctx.block_and_receipts)(block_num.into()).await?.ok_or_else(|| {
+                        jsonrpsee_types::ErrorObject::owned(
+                            RPC_SERVER_ERROR,
+                            format!("block {block_num} or its receipts not found"),
+                            None::<()>,
+                        )
+                    })?;
 
-                let base_fee = block.header.base_fee_per_gas.unwrap_or(0);
-
-                let txs = match block.transactions.as_transactions() {
-                    Some(txs) => txs,
-                    None => continue,
-                };
-
-                use alloy_eips::Typed2718;
-
-                let cip64_ty = celo_alloy_consensus::CeloTxType::Cip64 as u8;
+                let base_fee = block.base_fee_per_gas().unwrap_or(0);
+                let txs = &block.body().transactions;
 
                 // Check if any tx is CIP-64 — if not, skip this block
-                let has_cip64 = txs.iter().any(|tx| tx.ty() == cip64_ty);
-                if !has_cip64 {
+                if !txs.iter().any(|tx| tx.is_cip64()) {
                     continue;
                 }
 
-                // Receipts supply the CIP-64 base fees and the per-tx gas_used for
-                // gas-weighted percentiles (matching op-geth's processBlock). Fetch them
-                // by hash so a reorg cannot pair them with another fork's transactions.
-                let receipts = (ctx.block_receipts)(alloy_eips::BlockId::hash(block.header.hash))
-                    .await?
-                    .unwrap_or_default();
                 // Without receipts the CIP-64 tips cannot be converted, and upstream's
                 // reward would report them unconverted.
                 if receipts.len() != txs.len() {
@@ -1073,7 +1059,8 @@ pub fn celo_fee_history_module(api: Arc<CeloFeeApi>) -> jsonrpsee::RpcModule<Arc
                     ));
                 }
 
-                // Collect (tip, gas_used) pairs, converting CIP-64 tips to native.
+                // Collect (tip, gas_used) pairs (gas weighting matches op-geth's processBlock),
+                // converting CIP-64 tips to native.
                 //
                 // For CIP-64 txs, `effective_tip_per_gas(base_fee)` would mix
                 // FC-denominated max_fee with native base_fee, producing a wrong
@@ -1083,20 +1070,18 @@ pub fn celo_fee_history_module(api: Arc<CeloFeeApi>) -> jsonrpsee::RpcModule<Arc
                 // 3. Convert tip back to native: tip = tip_fc * base_fee / base_fee_fc
                 let mut tip_gas: Vec<(u128, u64)> = Vec::with_capacity(txs.len());
 
-                for (tx, receipt) in txs.iter().zip(&receipts) {
+                let mut previous_gas = 0;
+                for (tx, receipt) in txs.iter().zip(receipts.iter()) {
                     // A CIP-64 tx pays fees in native CELO only when `fee_currency` is
                     // absent; any address it carries is converted. If its receipt lacks
                     // the base fee it was charged the whole call fails: without it the
                     // tip has no native value, and reporting 0 would return wrong
                     // percentiles as if they were right.
-                    let pays_in_fc = tx.ty() == cip64_ty && tx.fee_currency().is_some();
+                    let pays_in_fc = tx.as_cip64().is_some_and(|tx| tx.tx().fee_currency.is_some());
 
                     let tip = if pays_in_fc {
                         let rate = charged_rate(receipt, base_fee).ok_or_else(|| {
-                            fee_history_missing_base_fee_error(
-                                block_num,
-                                receipt.inner.transaction_hash,
-                            )
+                            fee_history_missing_base_fee_error(block_num, *tx.tx_hash())
                         })?;
                         cip64_native_tip(
                             Fc::new(tx.max_fee_per_gas()),
@@ -1109,7 +1094,9 @@ pub fn celo_fee_history_module(api: Arc<CeloFeeApi>) -> jsonrpsee::RpcModule<Arc
                         // Any tx that pays its fees in native CELO.
                         tx.effective_tip_per_gas(base_fee).unwrap_or(0)
                     };
-                    tip_gas.push((tip, receipt.inner.gas_used));
+                    let cumulative_gas = receipt.cumulative_gas_used();
+                    tip_gas.push((tip, cumulative_gas - previous_gas));
+                    previous_gas = cumulative_gas;
                 }
 
                 if tip_gas.is_empty() {
@@ -1139,17 +1126,7 @@ pub fn celo_fee_history_module(api: Arc<CeloFeeApi>) -> jsonrpsee::RpcModule<Arc
 /// stored and used without propagating the complex generic bounds.
 pub fn make_celo_fee_api<Api>(eth_api: Api, fee_currency_directory: Address) -> CeloFeeApi
 where
-    Api: reth_rpc_eth_api::EthApiServer<
-            CeloTransactionRequest,
-            CeloRpcTransaction,
-            alloy_rpc_types_eth::Block<CeloRpcTransaction, alloy_rpc_types_eth::Header>,
-            CeloTransactionReceipt,
-            alloy_rpc_types_eth::Header,
-            crate::primitives::CeloTransactionSigned,
-        > + Send
-        + Sync
-        + Clone
-        + 'static,
+    Api: FullEthApiServer<NetworkTypes = CeloRpcTypes, Primitives = CeloPrimitives>,
 {
     use reth_rpc_eth_api::EthApiServer;
 
@@ -1187,18 +1164,20 @@ where
                 })
             })
         },
-        block_by_number: {
+        header_by_number: {
             let ea = ea.clone();
             Box::new(move |block_num| {
                 let ea = ea.clone();
-                Box::pin(async move { EthApiServer::block_by_number(&*ea, block_num, true).await })
+                Box::pin(async move { EthApiServer::header_by_number(&*ea, block_num).await })
             })
         },
-        block_receipts: {
+        block_and_receipts: {
             let ea = ea.clone();
             Box::new(move |block_id| {
                 let ea = ea.clone();
-                Box::pin(async move { EthApiServer::block_receipts(&*ea, block_id).await })
+                Box::pin(
+                    async move { ea.load_block_and_receipts(block_id).await.map_err(Into::into) },
+                )
             })
         },
         send_transaction: {
@@ -2046,8 +2025,8 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
-            block_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
             fill_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2089,7 +2068,7 @@ mod tests {
         //           max_fee = 2 * (25 Gwei * 2 [rate]) + (1 Gwei * 2 [rate]) = 102 Gwei
         //           (op-geth setLondonFeeDefaults gives 2x base-fee headroom + tip).
         //
-        // Note: block_by_number returns None → base_fee defaults to 0, so
+        // Note: header_by_number returns None → base_fee defaults to 0, so
         // max_fee = 0 + tip_fc. To test the base fee path properly we need
         // a mock block. Use the gas_price oracle as a proxy: the gas price
         // module returns 25 Gwei (which IS base_fee + tip in reth), so we
@@ -2114,18 +2093,17 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(move |_| {
-                // Return a mock block with the native base fee.
+            header_by_number: Box::new(move |_| {
+                // Return a mock header with the native base fee.
                 let inner_header = alloy_consensus::Header {
                     base_fee_per_gas: Some(base_fee_native),
                     ..Default::default()
                 };
                 let header =
                     alloy_rpc_types_eth::Header { inner: inner_header, ..Default::default() };
-                let block = alloy_rpc_types_eth::Block { header, ..Default::default() };
-                Box::pin(async move { Ok(Some(block)) })
+                Box::pin(async move { Ok(Some(header)) })
             }),
-            block_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
+            block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
             fill_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2241,8 +2219,8 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
-            block_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
             fill_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2457,8 +2435,8 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
-            block_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
             fill_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2521,8 +2499,8 @@ mod tests {
             fee_history: Box::new(|_, _, _| {
                 Box::pin(async { Ok(alloy_rpc_types_eth::FeeHistory::default()) })
             }),
-            block_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
-            block_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
+            header_by_number: Box::new(|_| Box::pin(async { Ok(None) })),
+            block_and_receipts: Box::new(|_| Box::pin(async { Ok(None) })),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
             fill_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2551,22 +2529,26 @@ mod tests {
     /// fee-currency tip read as if it were native, which the override must replace.
     const FEE_HISTORY_UPSTREAM_REWARD: u128 = 10;
 
-    /// A CIP-64 RPC transaction with `max_fee_per_gas = 500` and
+    /// A CIP-64 transaction with `max_fee_per_gas = 500` and
     /// `max_priority_fee_per_gas = 10`. Both are in `fee_currency` units, or in native
     /// CELO when `fee_currency` is `None`.
-    fn cip64_rpc_tx(fee_currency: Option<Address>) -> CeloRpcTransaction {
-        cip64_rpc_tx_with_tip(fee_currency, 10)
+    fn cip64_tx(fee_currency: Option<Address>) -> CeloTransactionSigned {
+        cip64_tx_with_tip(fee_currency, 10, 21_000)
     }
 
-    /// [`cip64_rpc_tx`] with `max_priority_fee_per_gas = tip`.
-    fn cip64_rpc_tx_with_tip(fee_currency: Option<Address>, tip: u128) -> CeloRpcTransaction {
+    /// [`cip64_tx`] with `max_priority_fee_per_gas = tip` and the given gas limit.
+    fn cip64_tx_with_tip(
+        fee_currency: Option<Address>,
+        tip: u128,
+        gas_limit: u64,
+    ) -> CeloTransactionSigned {
         use alloy_consensus::SignableTransaction;
         use celo_alloy_consensus::TxCip64;
 
         let tx = TxCip64 {
             chain_id: 0xa4ec,
             nonce: 0,
-            gas_limit: 21_000,
+            gas_limit,
             max_fee_per_gas: 500,
             max_priority_fee_per_gas: tip,
             to: alloy_primitives::TxKind::Call(Address::ZERO),
@@ -2575,12 +2557,12 @@ mod tests {
             fee_currency,
             input: Bytes::new(),
         };
-        fee_history_rpc_tx(CeloTxEnvelope::Cip64(tx.into_signed(Signature::test_signature())))
+        CeloTxEnvelope::Cip64(tx.into_signed(Signature::test_signature()))
     }
 
-    /// An EIP-1559 RPC transaction paying in native CELO with `max_fee_per_gas = 500` and
+    /// An EIP-1559 transaction paying in native CELO with `max_fee_per_gas = 500` and
     /// `max_priority_fee_per_gas = 3`.
-    fn native_rpc_tx() -> CeloRpcTransaction {
+    fn native_tx() -> CeloTransactionSigned {
         use alloy_consensus::{SignableTransaction, TxEip1559};
 
         let tx = TxEip1559 {
@@ -2591,81 +2573,30 @@ mod tests {
             to: alloy_primitives::TxKind::Call(Address::ZERO),
             ..Default::default()
         };
-        fee_history_rpc_tx(CeloTxEnvelope::Eip1559(tx.into_signed(Signature::test_signature())))
+        CeloTxEnvelope::Eip1559(tx.into_signed(Signature::test_signature()))
     }
 
-    /// Wrap `envelope` as the RPC transaction a block fetched by the override returns.
-    fn fee_history_rpc_tx(envelope: CeloTxEnvelope) -> CeloRpcTransaction {
-        use alloy_consensus::transaction::TransactionInfo;
-        use op_alloy_consensus::transaction::{OpDepositInfo, OpTransactionInfo};
-        use reth_rpc_traits::FromConsensusTx;
-
-        let tx_info = CeloTransactionInfo {
-            inner: OpTransactionInfo::new(
-                TransactionInfo {
-                    hash: None,
-                    index: Some(0),
-                    block_hash: None,
-                    block_number: Some(FEE_HISTORY_BLOCK),
-                    base_fee: Some(FEE_HISTORY_BASE_FEE),
-                    block_timestamp: None,
-                },
-                OpDepositInfo { deposit_nonce: None, deposit_receipt_version: None },
-            ),
-            cip64_fc_base_fee: None,
-        };
-        CeloRpcTransaction::from_consensus_tx(envelope, Address::ZERO, tx_info).unwrap()
-    }
-
-    /// A receipt with `gas_used = 21_000` and fee-currency base fee `base_fee_fc`, the only
-    /// fields the override reads, so one receipt serves every transaction type.
-    fn fee_history_receipt(base_fee_fc: Option<u128>) -> CeloTransactionReceipt {
-        use alloy_consensus::Receipt;
-        use alloy_primitives::B256;
-
-        CeloTransactionReceipt {
-            inner: alloy_rpc_types_eth::TransactionReceipt {
-                inner: CeloReceiptEnvelope::Cip64(CeloCip64ReceiptWithBloom {
-                    receipt: CeloCip64Receipt {
-                        inner: Receipt {
-                            status: true.into(),
-                            cumulative_gas_used: 21_000,
-                            logs: vec![],
-                        },
-                        base_fee: base_fee_fc,
-                    },
-                    logs_bloom: Default::default(),
-                }),
-                transaction_hash: B256::ZERO,
-                transaction_index: Some(0),
-                block_hash: Some(B256::ZERO),
-                block_number: Some(FEE_HISTORY_BLOCK),
-                from: Address::ZERO,
-                to: Some(Address::ZERO),
-                gas_used: 21_000,
-                contract_address: None,
-                effective_gas_price: 210,
-                blob_gas_price: None,
-                blob_gas_used: None,
+    /// A receipt with fee-currency base fee `base_fee_fc`. The override reads only the
+    /// cumulative gas and the base fee, so a CIP-64 receipt serves every transaction type.
+    fn fee_history_receipt(cumulative_gas_used: u64, base_fee_fc: Option<u128>) -> CeloReceipt {
+        CeloReceipt::Cip64(CeloCip64Receipt {
+            inner: alloy_consensus::Receipt {
+                status: true.into(),
+                cumulative_gas_used,
+                logs: vec![],
             },
-            l1_block_info: Default::default(),
-        }
+            base_fee: base_fee_fc,
+        })
     }
 
     /// Build a [`CeloFeeApi`] whose upstream `eth_feeHistory` covers one block per entry of
     /// `blocks`, numbered upwards from [`FEE_HISTORY_BLOCK`]. Each entry holds the block's
-    /// transactions, each with the fee-currency base fee its receipt carries.
+    /// transactions, each with the fee-currency base fee its receipt carries. Each transaction
+    /// uses its full gas limit.
     fn make_fee_history_api(
-        blocks: Vec<Vec<(CeloRpcTransaction, Option<u128>)>>,
+        blocks: Vec<Vec<(CeloTransactionSigned, Option<u128>)>>,
     ) -> Arc<CeloFeeApi> {
-        // Stubs encode a block's hash as its number.
-        fn block_index(number: u64) -> usize {
-            (number - FEE_HISTORY_BLOCK) as usize
-        }
-
         let block_count = blocks.len();
-        let blocks = Arc::new(blocks);
-        let receipt_blocks = blocks.clone();
         Arc::new(CeloFeeApi {
             gas_price: Box::new(|| Box::pin(async { Ok(U256::ZERO) })),
             priority_fee: Box::new(|| Box::pin(async { Ok(U256::ZERO) })),
@@ -2679,35 +2610,33 @@ mod tests {
                     })
                 })
             }),
-            block_by_number: Box::new(move |tag| {
-                let number = tag.as_number().expect("the override fetches blocks by number");
-                let block = CeloRpcBlock {
-                    header: alloy_rpc_types_eth::Header {
-                        hash: U256::from(number).into(),
-                        inner: alloy_consensus::Header {
-                            number,
-                            base_fee_per_gas: Some(FEE_HISTORY_BASE_FEE),
-                            ..Default::default()
-                        },
+            header_by_number: Box::new(|_| {
+                panic!("eth_feeHistory reads headers with their blocks")
+            }),
+            block_and_receipts: Box::new(move |block_id| {
+                let number = block_id.as_u64().expect("the override fetches blocks by number");
+                let (transactions, base_fees): (Vec<_>, Vec<_>) =
+                    blocks[(number - FEE_HISTORY_BLOCK) as usize].iter().cloned().unzip();
+                let senders = vec![Address::ZERO; transactions.len()];
+                let mut cumulative_gas = 0;
+                let receipts = transactions
+                    .iter()
+                    .zip(base_fees)
+                    .map(|(tx, base_fee_fc)| {
+                        cumulative_gas += tx.gas_limit();
+                        fee_history_receipt(cumulative_gas, base_fee_fc)
+                    })
+                    .collect();
+                let block = CeloBlock {
+                    header: alloy_consensus::Header {
+                        number,
+                        base_fee_per_gas: Some(FEE_HISTORY_BASE_FEE),
                         ..Default::default()
                     },
-                    transactions: alloy_rpc_types_eth::BlockTransactions::Full(
-                        blocks[block_index(number)].iter().map(|(tx, _)| tx.clone()).collect(),
-                    ),
-                    ..Default::default()
+                    body: alloy_consensus::BlockBody { transactions, ..Default::default() },
                 };
-                Box::pin(async move { Ok(Some(block)) })
-            }),
-            block_receipts: Box::new(move |block_id| {
-                let alloy_eips::BlockId::Hash(hash) = block_id else {
-                    panic!("receipts must be fetched by block hash, got {block_id:?}");
-                };
-                let receipts = receipt_blocks
-                    [block_index(U256::from_be_bytes(hash.block_hash.0).to())]
-                .iter()
-                .map(|&(_, base_fee_fc)| fee_history_receipt(base_fee_fc))
-                .collect();
-                Box::pin(async move { Ok(Some(receipts)) })
+                let block = RecoveredBlock::new_unhashed(block, senders);
+                Box::pin(async move { Ok(Some((Arc::new(block), Arc::new(receipts)))) })
             }),
             send_transaction: Box::new(|_| Box::pin(async { unimplemented!() })),
             sign_transaction_rpc: Box::new(|_| Box::pin(async { unimplemented!() })),
@@ -2739,7 +2668,7 @@ mod tests {
     #[tokio::test]
     async fn fee_history_converts_cip64_tip_at_the_charged_rate() {
         let api = make_fee_history_api(vec![vec![(
-            cip64_rpc_tx(Some(Address::with_last_byte(0xAA))),
+            cip64_tx(Some(Address::with_last_byte(0xAA))),
             Some(200),
         )]]);
 
@@ -2753,7 +2682,7 @@ mod tests {
     #[tokio::test]
     async fn fee_history_rounds_an_uneven_rate_up() {
         let api = make_fee_history_api(vec![vec![(
-            cip64_rpc_tx(Some(Address::with_last_byte(0xAA))),
+            cip64_tx(Some(Address::with_last_byte(0xAA))),
             Some(33),
         )]]);
 
@@ -2768,10 +2697,9 @@ mod tests {
     async fn fee_history_fails_when_receipt_lacks_base_fee() {
         // Without the charged base fee the tip has no native value. The call must fail
         // rather than report it as 0.
-        let api = make_fee_history_api(vec![vec![(
-            cip64_rpc_tx(Some(Address::with_last_byte(0xAA))),
-            None,
-        )]]);
+        let tx = cip64_tx(Some(Address::with_last_byte(0xAA)));
+        let tx_hash = *tx.tx_hash();
+        let api = make_fee_history_api(vec![vec![(tx, None)]]);
 
         let err = call_fee_history(api, 1)
             .await
@@ -2783,10 +2711,7 @@ mod tests {
         assert_eq!(err.code(), RPC_SERVER_ERROR);
         assert_eq!(
             err.message(),
-            format!(
-                "block 100: no fee-currency base fee for CIP-64 tx {}",
-                alloy_primitives::B256::ZERO
-            )
+            format!("block 100: no fee-currency base fee for CIP-64 tx {tx_hash}")
         );
     }
 
@@ -2795,10 +2720,10 @@ mod tests {
         let fc_a = Address::with_last_byte(0xAA);
         let fc_b = Address::with_last_byte(0xBB);
         let api = make_fee_history_api(vec![
-            vec![(cip64_rpc_tx(Some(fc_a)), Some(50))],
+            vec![(cip64_tx(Some(fc_a)), Some(50))],
             vec![
-                (cip64_rpc_tx(Some(fc_a)), Some(200)),
-                (cip64_rpc_tx_with_tip(Some(fc_b), 40), Some(50)),
+                (cip64_tx(Some(fc_a)), Some(200)),
+                (cip64_tx_with_tip(Some(fc_b), 40, 21_000), Some(50)),
             ],
         ]);
 
@@ -2809,47 +2734,66 @@ mod tests {
         assert_eq!(history.reward, Some(vec![vec![20], vec![5]]));
     }
 
+    #[tokio::test]
+    async fn fee_history_weights_tips_by_each_txs_own_gas() {
+        let fc = Some(Address::with_last_byte(0xAA));
+        let api = make_fee_history_api(vec![vec![
+            (cip64_tx_with_tip(fc, 40, 60_000), Some(50)),
+            (cip64_tx_with_tip(fc, 10, 40_000), Some(200)),
+        ]]);
+
+        let history = call_fee_history(api, 1).await.unwrap();
+
+        // Native tips are 80 and 5, for 60,000 and 40,000 gas, median 80. Equal weights or
+        // the cumulative gas as weight would give 5.
+        assert_eq!(history.reward, Some(vec![vec![80]]));
+    }
+
     #[test]
     fn charged_rate_needs_both_base_fees() {
-        let receipt = fee_history_receipt(Some(200));
+        let receipt = fee_history_receipt(0, Some(200));
         let rate = charged_rate(&receipt, 100).unwrap();
         assert_eq!((rate.numerator, rate.denominator), (U256::from(200), U256::from(100)));
         assert!(charged_rate(&receipt, 0).is_none(), "a zero header base fee gives no rate");
-        assert!(charged_rate(&fee_history_receipt(None), 100).is_none());
-        assert!(charged_rate(&fee_history_receipt(Some(0)), 100).is_none());
+        assert!(charged_rate(&fee_history_receipt(0, None), 100).is_none());
+        assert!(charged_rate(&fee_history_receipt(0, Some(0)), 100).is_none());
     }
 
     #[tokio::test]
-    async fn fee_history_fails_when_receipts_are_missing() {
+    async fn fee_history_fails_when_receipts_do_not_match_the_block() {
         let mut api = Arc::into_inner(make_fee_history_api(vec![vec![(
-            cip64_rpc_tx(Some(Address::with_last_byte(0xAA))),
+            cip64_tx(Some(Address::with_last_byte(0xAA))),
             Some(200),
         )]]))
         .unwrap();
-        api.block_receipts = Box::new(|_| Box::pin(async { Ok(None) }));
+        let block_and_receipts = api.block_and_receipts;
+        api.block_and_receipts = Box::new(move |block_id| {
+            let result = block_and_receipts(block_id);
+            Box::pin(async move { Ok(result.await?.map(|(block, _)| (block, Arc::default()))) })
+        });
 
         let err = call_fee_history(Arc::new(api), 1)
             .await
-            .expect_err("missing receipts must fail the call");
+            .expect_err("mismatched receipts must fail the call");
 
         assert!(err.to_string().contains("block 100: 0 receipts for 1 transactions"), "got: {err}");
     }
 
     #[tokio::test]
-    async fn fee_history_fails_when_the_block_is_missing() {
+    async fn fee_history_fails_when_the_block_or_its_receipts_are_missing() {
         let mut api = Arc::into_inner(make_fee_history_api(vec![vec![]])).unwrap();
-        api.block_by_number = Box::new(|_| Box::pin(async { Ok(None) }));
+        api.block_and_receipts = Box::new(|_| Box::pin(async { Ok(None) }));
 
         let err = call_fee_history(Arc::new(api), 1)
             .await
             .expect_err("a missing block must fail the call");
 
-        assert!(err.to_string().contains("block 100 not found"), "got: {err}");
+        assert!(err.to_string().contains("block 100 or its receipts not found"), "got: {err}");
     }
 
     #[tokio::test]
     async fn fee_history_without_cip64_txs_keeps_upstream_reward() {
-        let api = make_fee_history_api(vec![vec![(native_rpc_tx(), None)]]);
+        let api = make_fee_history_api(vec![vec![(native_tx(), None)]]);
 
         let history = call_fee_history(api, 1).await.unwrap();
 
@@ -2861,7 +2805,7 @@ mod tests {
         // A CIP-64 tx without a fee currency pays in native CELO, so it needs no
         // fee-currency base fee, even though its type makes the override recompute the
         // block's rewards.
-        let api = make_fee_history_api(vec![vec![(cip64_rpc_tx(None), None)]]);
+        let api = make_fee_history_api(vec![vec![(cip64_tx(None), None)]]);
 
         let history = call_fee_history(api, 1).await.unwrap();
 
@@ -2874,8 +2818,8 @@ mod tests {
     #[tokio::test]
     async fn fee_history_keeps_native_tips_in_a_block_with_cip64_txs() {
         let api = make_fee_history_api(vec![vec![
-            (cip64_rpc_tx(Some(Address::with_last_byte(0xAA))), Some(200)),
-            (native_rpc_tx(), None),
+            (cip64_tx(Some(Address::with_last_byte(0xAA))), Some(200)),
+            (native_tx(), None),
         ]]);
 
         let history = call_fee_history(api, 1).await.unwrap();
@@ -2976,8 +2920,6 @@ mod tests {
 
     /// CIP-64 counterpart to the deposit test: drive the same RPC conversion path
     /// and verify `feeCurrency` lands at the top level of the JSON response.
-    /// Locks in the behavior the simplification in `celo_fee_history_module`
-    /// (which now reads `tx.fee_currency` directly) relies on.
     #[test]
     fn from_consensus_tx_lifts_cip64_fee_currency_to_top_level() {
         use alloy_consensus::{SignableTransaction, transaction::TransactionInfo};
