@@ -299,51 +299,52 @@ uuid = { version = "1", features = ["v4"] }
 # node's builder config, so Celo's state root wait applies there too. It
 # backports the proofs-history startup reconcile and unwind fixes
 # (ethereum-optimism/optimism#23358, #23334), and kona-executor's fix for
-# blocks that destroy and re-create an account (#24072). Keep the pinned SHA
+# blocks that destroy and re-create an account (#24072). It adds the span transaction
+# decoder and native block overlap support used by Celo derivation. Keep the pinned SHA
 # reachable via the
-# `celo-kona/op-reth-v2.6-celo-patches-v5` tag in
+# `celo-kona/op-reth-v2.6-celo-patches-v6` tag in
 # celo-org/optimism. The fork-test workflow verifies the tag against this rev.
 # Pin the registry versions of op-alloy / alloy-op-* / op-revm to the same fork
 # so all Optimism packages resolve from one source.
-op-alloy-consensus = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-op-alloy-rpc-types-engine = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-op-alloy-rpc-types = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-op-alloy-network = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-alloy-op-hardforks = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-alloy-op-evm = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-op-revm = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
+op-alloy-consensus = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+op-alloy-rpc-types-engine = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+op-alloy-rpc-types = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+op-alloy-network = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+alloy-op-hardforks = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+alloy-op-evm = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+op-revm = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
 
 # Redirect packages requested through the upstream Optimism git source to the
 # same fork revision without duplicating their workspace dependency entries.
 [patch."https://github.com/ethereum-optimism/optimism"]
-kona-cli = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-client = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-derive = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-driver = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-executor = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-genesis = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-host = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-mpt = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-preimage = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-proof = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-protocol = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-providers-alloy = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-registry = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-std-fpvm = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-kona-std-fpvm-proc = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-chainspec = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-cli = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-consensus = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-evm = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-exex = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-forks = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-node = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-payload-builder = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-primitives = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-rpc = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-storage = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-trie = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
-reth-optimism-txpool = { git = "https://github.com/celo-org/optimism", rev = "f0f12aa5c8e92bddb125f623c517dfffd7bdf725" }
+kona-cli = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-client = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-derive = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-driver = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-executor = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-genesis = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-host = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-mpt = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-preimage = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-proof = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-protocol = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-providers-alloy = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-registry = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-std-fpvm = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+kona-std-fpvm-proc = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-chainspec = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-cli = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-consensus = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-evm = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-exex = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-forks = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-node = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-payload-builder = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-primitives = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-rpc = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-storage = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-trie = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
+reth-optimism-txpool = { git = "https://github.com/celo-org/optimism", rev = "2008de62bcb20c539abc095b82ba2e8d66a40ddd" }
 
 # This temporary reth fork carries Celo's block-context capture/seed hook and
 # its fresh-call integrations (`debug_traceCall` with a tx index,
