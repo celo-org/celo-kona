@@ -2533,18 +2533,22 @@ mod tests {
     /// `max_priority_fee_per_gas = 10`. Both are in `fee_currency` units, or in native
     /// CELO when `fee_currency` is `None`.
     fn cip64_tx(fee_currency: Option<Address>) -> CeloTransactionSigned {
-        cip64_tx_with_tip(fee_currency, 10)
+        cip64_tx_with_tip(fee_currency, 10, 21_000)
     }
 
-    /// [`cip64_tx`] with `max_priority_fee_per_gas = tip`.
-    fn cip64_tx_with_tip(fee_currency: Option<Address>, tip: u128) -> CeloTransactionSigned {
+    /// [`cip64_tx`] with `max_priority_fee_per_gas = tip` and the given gas limit.
+    fn cip64_tx_with_tip(
+        fee_currency: Option<Address>,
+        tip: u128,
+        gas_limit: u64,
+    ) -> CeloTransactionSigned {
         use alloy_consensus::SignableTransaction;
         use celo_alloy_consensus::TxCip64;
 
         let tx = TxCip64 {
             chain_id: 0xa4ec,
             nonce: 0,
-            gas_limit: 21_000,
+            gas_limit,
             max_fee_per_gas: 500,
             max_priority_fee_per_gas: tip,
             to: alloy_primitives::TxKind::Call(Address::ZERO),
@@ -2572,14 +2576,13 @@ mod tests {
         CeloTxEnvelope::Eip1559(tx.into_signed(Signature::test_signature()))
     }
 
-    /// The receipt of the tx at `index` in a block whose txs each use 21,000 gas, with
-    /// fee-currency base fee `base_fee_fc`. The override reads only the cumulative gas and the
-    /// base fee, so a CIP-64 receipt serves every transaction type.
-    fn fee_history_receipt(index: usize, base_fee_fc: Option<u128>) -> CeloReceipt {
+    /// A receipt with fee-currency base fee `base_fee_fc`. The override reads only the
+    /// cumulative gas and the base fee, so a CIP-64 receipt serves every transaction type.
+    fn fee_history_receipt(cumulative_gas_used: u64, base_fee_fc: Option<u128>) -> CeloReceipt {
         CeloReceipt::Cip64(CeloCip64Receipt {
             inner: alloy_consensus::Receipt {
                 status: true.into(),
-                cumulative_gas_used: 21_000 * (index as u64 + 1),
+                cumulative_gas_used,
                 logs: vec![],
             },
             base_fee: base_fee_fc,
@@ -2588,7 +2591,8 @@ mod tests {
 
     /// Build a [`CeloFeeApi`] whose upstream `eth_feeHistory` covers one block per entry of
     /// `blocks`, numbered upwards from [`FEE_HISTORY_BLOCK`]. Each entry holds the block's
-    /// transactions, each with the fee-currency base fee its receipt carries.
+    /// transactions, each with the fee-currency base fee its receipt carries. Each transaction
+    /// uses its full gas limit.
     fn make_fee_history_api(
         blocks: Vec<Vec<(CeloTransactionSigned, Option<u128>)>>,
     ) -> Arc<CeloFeeApi> {
@@ -2614,6 +2618,15 @@ mod tests {
                 let (transactions, base_fees): (Vec<_>, Vec<_>) =
                     blocks[(number - FEE_HISTORY_BLOCK) as usize].iter().cloned().unzip();
                 let senders = vec![Address::ZERO; transactions.len()];
+                let mut cumulative_gas = 0;
+                let receipts = transactions
+                    .iter()
+                    .zip(base_fees)
+                    .map(|(tx, base_fee_fc)| {
+                        cumulative_gas += tx.gas_limit();
+                        fee_history_receipt(cumulative_gas, base_fee_fc)
+                    })
+                    .collect();
                 let block = CeloBlock {
                     header: alloy_consensus::Header {
                         number,
@@ -2622,11 +2635,6 @@ mod tests {
                     },
                     body: alloy_consensus::BlockBody { transactions, ..Default::default() },
                 };
-                let receipts = base_fees
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, base_fee_fc)| fee_history_receipt(index, base_fee_fc))
-                    .collect();
                 let block = RecoveredBlock::new_unhashed(block, senders);
                 Box::pin(async move { Ok(Some((Arc::new(block), Arc::new(receipts)))) })
             }),
@@ -2713,7 +2721,10 @@ mod tests {
         let fc_b = Address::with_last_byte(0xBB);
         let api = make_fee_history_api(vec![
             vec![(cip64_tx(Some(fc_a)), Some(50))],
-            vec![(cip64_tx(Some(fc_a)), Some(200)), (cip64_tx_with_tip(Some(fc_b), 40), Some(50))],
+            vec![
+                (cip64_tx(Some(fc_a)), Some(200)),
+                (cip64_tx_with_tip(Some(fc_b), 40, 21_000), Some(50)),
+            ],
         ]);
 
         let history = call_fee_history(api, 2).await.unwrap();
@@ -2721,6 +2732,21 @@ mod tests {
         // Block 100: 10 * 100 / 50 = 20. Block 101: 10 * 100 / 200 = 5 and
         // 40 * 100 / 50 = 80, median 5. Swapped receipts would give 20 and 20.
         assert_eq!(history.reward, Some(vec![vec![20], vec![5]]));
+    }
+
+    #[tokio::test]
+    async fn fee_history_weights_tips_by_each_txs_own_gas() {
+        let fc = Some(Address::with_last_byte(0xAA));
+        let api = make_fee_history_api(vec![vec![
+            (cip64_tx_with_tip(fc, 40, 60_000), Some(50)),
+            (cip64_tx_with_tip(fc, 10, 40_000), Some(200)),
+        ]]);
+
+        let history = call_fee_history(api, 1).await.unwrap();
+
+        // Native tips are 80 and 5, for 60,000 and 40,000 gas, median 80. Equal weights or
+        // the cumulative gas as weight would give 5.
+        assert_eq!(history.reward, Some(vec![vec![80]]));
     }
 
     #[test]
