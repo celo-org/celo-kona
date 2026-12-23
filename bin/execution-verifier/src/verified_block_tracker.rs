@@ -55,6 +55,9 @@ impl VerifiedBlockTracker {
         let mut start =
             self.highest_verified_block.map(|h| h + 1).unwrap_or(self.start_block.unwrap_or(0));
 
+        // Blocks below `start` would break the consecutive sequence.
+        self.verified_blocks.retain(|&b| b >= start);
+
         for verified_block in self.verified_blocks.iter() {
             if *verified_block == start {
                 self.highest_verified_block = Some(*verified_block);
@@ -108,6 +111,22 @@ mod tests {
         tracker.add_verified_block(2);
         tracker.update_highest_verified_block();
         assert_eq!(tracker.highest_verified_block(), Some(2));
+    }
+
+    /// After a restart, the node's head can be below the persisted start block.
+    #[test]
+    fn test_blocks_below_start_are_ignored() {
+        let mut tracker = VerifiedBlockTracker::new(Some(10));
+        tracker.add_verified_block(8);
+        tracker.add_verified_block(9);
+        tracker.update_highest_verified_block();
+        assert_eq!(tracker.highest_verified_block(), None);
+
+        tracker.add_verified_block(10);
+        tracker.add_verified_block(11);
+        tracker.update_highest_verified_block();
+        assert_eq!(tracker.highest_verified_block(), Some(11));
+        assert_eq!(tracker.verified_blocks, Vec::<u64>::new());
     }
 
     #[test]

@@ -818,7 +818,8 @@ where
 
             if is_balance_check_disabled {
                 // Make sure the caller's balance is at least the value of the transaction.
-                // this is not consensus critical, and it is used in testing.
+                // Not consensus critical: block execution never disables the check, only tests and
+                // reth's engine prewarming do.
                 new_balance = new_balance.max(tx.value());
             }
         }
@@ -1159,7 +1160,7 @@ where
         // asserts that every *successful* CIP-64 tx has receipt data. Store a minimal
         // `Cip64Info` here so the receipt carries `base_fee: Some(..)` rather than `None`.
         //
-        // Three shapes reach this branch:
+        // Four shapes reach this branch:
         //   - native-fee CIP-64 (`feeCurrency` unset): always, block execution included.
         //     Consensus-critical — without it the receipt encoding would differ from the
         //     historical behavior and break receipt roots.
@@ -1170,13 +1171,14 @@ where
         //     `eth_call` / `eth_estimateGas`. What we write is taken and dropped again by
         //     `transact_raw`, so the store never sees it — noted so the condition is not
         //     misread as reachable only from simulateV1.
-        // (The `is_balance_check_disabled` disjunct never fires in a shipped build: only
-        // celo-revm's `dev` feature turns on revm's `optional_balance_check`.)
-        // Both ERC20 shapes are simulation-only: during block execution the debit runs and
-        // supplies the real info, so neither can change consensus.
+        //   - ERC20-fee CIP-64 with the balance check off, also on a store-disabled EVM: reth's
+        //     engine prewarming. Its state is never committed, but slots that only the debit and
+        //     credit touch are neither prewarmed nor hinted to the state-root task.
+        // No ERC20 shape is block execution: there the debit runs and supplies the real info,
+        // so none can change consensus.
         //
         // `celo_to_currency` passes native amounts through unchanged, so one conversion covers
-        // all three. It cannot fail as NotRegistered here: `validate_celo_initial_tx_gas` already
+        // all four. It cannot fail as NotRegistered here: `validate_celo_initial_tx_gas` already
         // rejected unregistered currencies via `currency_intrinsic_gas_cost`. It *can* fail as
         // "overflows u128" on an absurd registered rate (basefee * rate > 2^128), which turns a
         // simulation that used to run into a rejection. That is deliberate — the same narrowing

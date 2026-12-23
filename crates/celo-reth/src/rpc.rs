@@ -28,7 +28,7 @@ use celo_revm::{
     units::{Fc, FcU256, Native, NativeU256},
 };
 use op_alloy_rpc_types::OpTransactionRequest;
-use reth_chainspec::{ChainSpecProvider, EthChainSpec};
+use reth_chainspec::ChainSpecProvider;
 use reth_evm::{ConfigureEvm, EvmEnvFor, EvmFactoryFor, TxEnvFor};
 use reth_node_api::{FullNodeComponents, NodeTypes};
 use reth_node_builder::rpc::{EthApiBuilder, EthApiCtx};
@@ -216,18 +216,12 @@ where
         inputs: Vec<ConvertReceiptInput<'_, CeloPrimitives>>,
         block: &SealedBlock<alloy_consensus::Block<CeloTransactionSigned>>,
     ) -> Result<Vec<Self::RpcReceipt>, Self::Error> {
-        let mut l1_block_info = match reth_optimism_evm::extract_l1_info(block.body()) {
-            Ok(l1_block_info) => l1_block_info,
-            Err(err) => {
-                use alloy_consensus::BlockHeader;
-                let genesis_number =
-                    self.provider.chain_spec().genesis().number.unwrap_or_default();
-                if block.header().number() == genesis_number {
-                    return Ok(vec![]);
-                }
-                return Err(err.into());
-            }
-        };
+        // Genesis and the Cel2 migration block have no transactions, so no L1 info to extract.
+        if inputs.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let mut l1_block_info = reth_optimism_evm::extract_l1_info(block.body())?;
 
         let chain_spec = self.provider.chain_spec();
         let mut receipts = Vec::with_capacity(inputs.len());
@@ -3104,6 +3098,21 @@ mod tests {
         let value = serde_json::to_value(&rpc).unwrap();
         let gas_price = value.get("gasPrice").and_then(|v| v.as_str()).unwrap();
         assert_eq!(gas_price, format!("0x{:x}", max_fee_fc));
+    }
+
+    #[test]
+    fn block_without_transactions_converts_to_no_receipts() {
+        let chain_spec =
+            Arc::new(reth_optimism_chainspec::OpChainSpecBuilder::optimism_mainnet().build());
+        let provider = reth_provider::noop::NoopProvider::<_, CeloPrimitives>::new(chain_spec);
+        // The Cel2 migration block on Celo Mainnet.
+        let header = alloy_consensus::Header { number: 31_056_500, ..Default::default() };
+        let block = SealedBlock::seal_slow(alloy_consensus::Block::uncle(header));
+
+        let receipts = CeloReceiptConverter::new(provider)
+            .convert_receipts_with_block(vec![], &block)
+            .unwrap();
+        assert!(receipts.is_empty());
     }
 
     /// Builds a deposit [`CeloTransactionReceipt`] for the given creation kind and

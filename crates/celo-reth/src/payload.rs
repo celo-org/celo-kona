@@ -97,23 +97,27 @@ impl FeeCurrencyLimits {
     /// Parse the `--celo.feecurrency.limits` CLI value.
     ///
     /// Format: `address=fraction,address=fraction,...`
-    /// Addresses are not expected to be checksummed.
-    pub fn parse_limits(s: &str) -> HashMap<Address, f64> {
+    /// Addresses are not expected to be checksummed. Empty entries are skipped; a malformed
+    /// entry or a repeated address is an error.
+    pub fn parse_limits(s: &str) -> Result<HashMap<Address, f64>, String> {
         let mut map = HashMap::new();
         for pair in s.split(',') {
             let pair = pair.trim();
             if pair.is_empty() {
                 continue;
             }
-            if let Some((addr_str, frac_str)) = pair.split_once('=') &&
-                let (Ok(addr), Ok(frac)) =
-                    (addr_str.trim().parse::<Address>(), frac_str.trim().parse::<f64>()) &&
-                (0.0..=1.0).contains(&frac)
-            {
-                map.insert(addr, frac);
+            let (addr, frac) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("`{pair}` is not of the form `address=fraction`"))?;
+            let addr = addr
+                .trim()
+                .parse::<Address>()
+                .map_err(|err| format!("invalid address in `{pair}`: {err}"))?;
+            if map.insert(addr, parse_fee_currency_fraction(frac.trim())?).is_some() {
+                return Err(format!("duplicate address in `{pair}`"));
             }
         }
-        map
+        Ok(map)
     }
 
     /// Returns the gas limit for a given fee currency address.
@@ -354,7 +358,7 @@ mod tests {
     fn test_parse_limits() {
         let limits = FeeCurrencyLimits::parse_limits(
             "0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73=0.5",
-        );
+        ).unwrap();
         assert_eq!(limits.len(), 2);
         assert_eq!(
             limits[&"0x765DE816845861e75A25fCA122bb6898B8B1282a".parse::<Address>().unwrap()],
@@ -368,40 +372,32 @@ mod tests {
 
     #[test]
     fn test_parse_limits_empty() {
-        let limits = FeeCurrencyLimits::parse_limits("");
+        let limits = FeeCurrencyLimits::parse_limits("").unwrap();
         assert!(limits.is_empty());
     }
 
     #[test]
-    fn test_parse_limits_invalid_address() {
-        let limits = FeeCurrencyLimits::parse_limits("0xDEAD=0.5");
-        assert!(limits.is_empty(), "Too-short address should be rejected");
-    }
-
-    #[test]
-    fn test_parse_limits_invalid_fraction() {
-        let limits = FeeCurrencyLimits::parse_limits(
+    fn test_parse_limits_rejects_malformed_entries() {
+        for malformed in [
+            "0xDEAD=0.5",
+            "0x765DE816845861e75A25fCA122bb6898B8B1282a",
             "0x765DE816845861e75A25fCA122bb6898B8B1282a=notanumber",
-        );
-        assert!(limits.is_empty(), "Non-numeric fraction should be rejected");
-    }
-
-    #[test]
-    fn test_parse_limits_mixed_valid_invalid() {
-        let limits = FeeCurrencyLimits::parse_limits(
+            "0x765DE816845861e75A25fCA122bb6898B8B1282a=-0.1",
+            "0x765DE816845861e75A25fCA122bb6898B8B1282a=1.5",
+            // One bad entry rejects the whole value.
             "0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,0xINVALID=0.5",
-        );
-        assert_eq!(limits.len(), 1, "Only valid entry should be kept");
-        assert_eq!(
-            limits[&"0x765DE816845861e75A25fCA122bb6898B8B1282a".parse::<Address>().unwrap()],
-            0.9
-        );
+            // The same address in different case.
+            "0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,0x765de816845861e75a25fca122bb6898b8b1282a=0.5",
+        ] {
+            assert!(FeeCurrencyLimits::parse_limits(malformed).is_err(), "accepted `{malformed}`");
+        }
     }
 
     #[test]
     fn test_parse_limits_trailing_comma() {
         let limits =
-            FeeCurrencyLimits::parse_limits("0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,");
+            FeeCurrencyLimits::parse_limits("0x765DE816845861e75A25fCA122bb6898B8B1282a=0.9,")
+                .unwrap();
         assert_eq!(limits.len(), 1, "Trailing comma should not cause error");
     }
 
@@ -409,29 +405,15 @@ mod tests {
     fn test_parse_limits_extra_whitespace() {
         let limits = FeeCurrencyLimits::parse_limits(
             " 0x765DE816845861e75A25fCA122bb6898B8B1282a = 0.9 , 0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73 = 0.5 ",
-        );
+        ).unwrap();
         assert_eq!(limits.len(), 2, "Extra whitespace should be handled");
-    }
-
-    #[test]
-    fn test_parse_limits_no_equals_sign() {
-        let limits = FeeCurrencyLimits::parse_limits("0x765DE816845861e75A25fCA122bb6898B8B1282a");
-        assert!(limits.is_empty(), "Entry without = should be ignored");
-    }
-
-    #[test]
-    fn test_parse_limits_out_of_range_fractions() {
-        let limits = FeeCurrencyLimits::parse_limits(
-            "0x765DE816845861e75A25fCA122bb6898B8B1282a=-0.1,0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73=1.5",
-        );
-        assert!(limits.is_empty(), "Fractions outside 0.0..=1.0 should be rejected");
     }
 
     #[test]
     fn test_parse_limits_boundary_fractions_accepted() {
         let limits = FeeCurrencyLimits::parse_limits(
             "0x765DE816845861e75A25fCA122bb6898B8B1282a=0.0,0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73=1.0",
-        );
+        ).unwrap();
         assert_eq!(limits.len(), 2, "0.0 and 1.0 should both be accepted");
     }
 
