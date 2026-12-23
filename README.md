@@ -86,8 +86,10 @@ adapted to Celo Mainnet's migration from an L1: blocks below the migration heigh
 placeholders, so a node cannot rebuild an index from block 1. `download` moves the
 `TransactionLookup` checkpoint to the migration block when the snapshot ships without that index.
 On Celo Mainnet, `snapshot-manifest` first reads the source database read-only and refuses to
-publish it if a migrated-chain stage checkpoint is behind the snapshot block. `celo-reth --help`
-doesn't list these two; run `celo-reth <command> --help`.
+publish it if a migrated-chain stage checkpoint is behind the snapshot block. Don't point it at a
+running node's datadir. The command doesn't detect that, and the resulting snapshot can be corrupt;
+use a stopped node or a filesystem snapshot. `celo-reth --help` doesn't list these two; run
+`celo-reth <command> --help`.
 
 ## Development
 

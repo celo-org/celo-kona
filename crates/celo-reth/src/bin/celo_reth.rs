@@ -132,7 +132,9 @@ enum CeloCommand {
     /// Generate a chunked snapshot manifest from a local datadir (publisher tool). This is reth's
     /// `snapshot-manifest` with `--chain-id` defaulting to Celo Mainnet (42220). On Celo Mainnet
     /// it first checks the source datadir's stage checkpoints (read-only) and refuses to publish
-    /// a snapshot that could not be restored.
+    /// a snapshot that could not be restored. The source must be a stopped node's datadir or a
+    /// filesystem snapshot: a running node is not detected, and packaging its live database can
+    /// produce a corrupt snapshot.
     #[command(name = SNAPSHOT_MANIFEST)]
     SnapshotManifest(Box<SnapshotManifestCommand>),
     /// Manage storage of historical proofs in expanded trie db in fault proof window.
