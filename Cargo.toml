@@ -114,7 +114,7 @@ kona-cli = { git = "https://github.com/ethereum-optimism/optimism", tag = "kona-
 alloy-rlp = { version = "0.3.16", default-features = false }
 alloy-trie = { version = "0.9.4", default-features = false }
 alloy-chains = { version = "0.2.33", default-features = false }
-alloy-hardforks = { version = "0.4.8", default-features = false }
+alloy-hardforks = { version = "0.4.13", default-features = false }
 alloy-sol-types = { version = "1.6.1", default-features = false }
 alloy-primitives = { version = "1.6.1", default-features = false }
 alloy-eips = { version = "2.4.2", default-features = false }
@@ -210,16 +210,16 @@ reth-optimism-txpool = { git = "https://github.com/ethereum-optimism/optimism", 
 
 # Hokulea (Layr-Labs upstream).
 #
-# This release targets kona-client/v1.9.0 and SP1 6.10.0. Match the URL and tag
+# This revision targets kona-client/v1.9.0 and SP1 6.10.0. Match the URL and rev
 # in op-succinct so Cargo resolves one copy of Hokulea. Keep the optional
 # canoe-verifier `chain-spec` feature disabled to exclude its older stack.
 #
 # hokulea-proof's KZG batch-verifier backend is selected via feature:
 # `sp1-bn` swaps the arkworks verifier for one built on the sp1 `bn` precompile,
 # cutting KZG batch verification ~74% on the zkVM proving path.
-hokulea-eigenda = { git = "https://github.com/Layr-Labs/hokulea", tag = "hokulea-client/v1.5.0", default-features = false }
-hokulea-proof = { git = "https://github.com/Layr-Labs/hokulea", tag = "hokulea-client/v1.5.0", default-features = false, features = ["sp1-bn"] }
-hokulea-host-bin = { git = "https://github.com/Layr-Labs/hokulea", tag = "hokulea-client/v1.5.0", default-features = false }
+hokulea-eigenda = { git = "https://github.com/celo-org/hokulea", rev = "7e0728b0f8ed27002ed250a9788b5d355fdfb843", default-features = false }
+hokulea-proof = { git = "https://github.com/celo-org/hokulea", rev = "7e0728b0f8ed27002ed250a9788b5d355fdfb843", default-features = false, features = ["sp1-bn"] }
+hokulea-host-bin = { git = "https://github.com/celo-org/hokulea", rev = "7e0728b0f8ed27002ed250a9788b5d355fdfb843", default-features = false }
 
 # General
 url = { version = "2.5.8", default-features = false }

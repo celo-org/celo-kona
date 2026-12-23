@@ -316,9 +316,9 @@ dependencies = [
 
 [[package]]
 name = "alloy-hardforks"
-version = "0.4.8"
+version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "865371fb677c005f7cb0ea9c2847a1ba4fdb042caf6428b1769fee20368bbfc7"
+checksum = "b718f59574845f33aaf1d18e68d596c0c8959f2ec537ec6b0df7961e9eb68d9d"
 dependencies = [
  "alloy-chains",
  "alloy-eip2124",
@@ -2093,7 +2093,7 @@ dependencies = [
 [[package]]
 name = "canoe-bindings"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-sol-types",
  "serde",
@@ -2102,7 +2102,7 @@ dependencies = [
 [[package]]
 name = "canoe-verifier"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-primitives",
  "eigenda-cert",
@@ -2114,7 +2114,7 @@ dependencies = [
 [[package]]
 name = "canoe-verifier-address-fetcher"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-primitives",
  "eigenda-cert",
@@ -3549,7 +3549,7 @@ dependencies = [
 [[package]]
 name = "eigenda-cert"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -4525,7 +4525,7 @@ dependencies = [
 [[package]]
 name = "hokulea-client"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-consensus",
  "alloy-evm",
@@ -4547,7 +4547,7 @@ dependencies = [
 [[package]]
 name = "hokulea-client-bin"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-evm",
  "alloy-op-evm",
@@ -4568,7 +4568,7 @@ dependencies = [
 [[package]]
 name = "hokulea-eigenda"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -4584,7 +4584,7 @@ dependencies = [
 [[package]]
 name = "hokulea-host-bin"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-op-evm",
  "alloy-primitives",
@@ -4612,7 +4612,7 @@ dependencies = [
 [[package]]
 name = "hokulea-proof"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-primitives",
  "async-trait",
@@ -4631,7 +4631,7 @@ dependencies = [
 [[package]]
 name = "hokulea-sp1-bn-verifier"
 version = "0.1.0"
-source = "git+https://github.com/Layr-Labs/hokulea?tag=hokulea-client%2Fv1.5.0#0f4821ebe61f7e62b314d2dfbae5664481d48b81"
+source = "git+https://github.com/celo-org/hokulea?rev=7e0728b0f8ed27002ed250a9788b5d355fdfb843#7e0728b0f8ed27002ed250a9788b5d355fdfb843"
 dependencies = [
  "alloy-primitives",
  "eigenda-cert",
