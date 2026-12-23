@@ -26,6 +26,7 @@ use reth_stages_types::StageId;
 use std::path::Path;
 use tracing::info;
 
+use crate::chainspec::CEL2_MIGRATION_BLOCK_NUMBER;
 use celo_revm::constants::CELO_MAINNET_CHAIN_ID;
 
 /// Pipeline stages that consume transaction bodies (or trie state derived from them) and therefore
@@ -45,7 +46,8 @@ const MIGRATED_CHAIN_STAGES: [StageId; 6] = [
 /// reached the snapshot block, and errors with the lagging stages otherwise.
 ///
 /// The snapshot block is `block_arg` (`--block`) if given, else the source's `Finish` checkpoint. A
-/// `block_arg` above the `Finish` checkpoint is rejected.
+/// `block_arg` above the `Finish` checkpoint is rejected, and so is any snapshot block below
+/// [`CEL2_MIGRATION_BLOCK_NUMBER`].
 /// The source MDBX is opened read-only. Other chains have no header-only range, so for any other
 /// `chain_id` this returns `Ok` without touching the filesystem.
 pub fn ensure_migrated_stages_complete(
@@ -87,6 +89,17 @@ pub fn ensure_migrated_stages_complete(
         ),
     };
 
+    // `reth stage drop` resets `Finish` to 0 together with the dropped stage, so comparing the
+    // stages with the snapshot block alone would accept that datadir.
+    if snapshot_block < CEL2_MIGRATION_BLOCK_NUMBER {
+        eyre::bail!(
+            "refusing to publish a snapshot at block {snapshot_block}, below the migration block \
+             {CEL2_MIGRATION_BLOCK_NUMBER}. A Finish stage checkpoint this low means a stage was \
+             dropped or unwound and the source node has not persisted blocks through live sync \
+             since."
+        );
+    }
+
     let mut lagging = Vec::new();
     for stage in MIGRATED_CHAIN_STAGES {
         let block = checkpoint_block(stage)?.unwrap_or(0);
@@ -120,7 +133,7 @@ mod tests {
     use reth_db_api::transaction::DbTxMut;
     use reth_stages_types::StageCheckpoint;
 
-    const FINISH_BLOCK: u64 = 100;
+    const FINISH_BLOCK: u64 = CEL2_MIGRATION_BLOCK_NUMBER + 100;
 
     /// Writes exactly the given stage checkpoints to a new database at `db_dir`.
     fn write_checkpoints(db_dir: &Path, checkpoints: &[(StageId, u64)]) {
@@ -183,7 +196,10 @@ mod tests {
         }
         let err = check(&datadir_with_checkpoints(&checkpoints), None).unwrap_err().to_string();
         assert!(err.contains("TransactionLookup at block 0"), "unexpected error: {err}");
-        assert!(err.contains("snapshot at block 100"), "unexpected error: {err}");
+        assert!(
+            err.contains(&format!("snapshot at block {FINISH_BLOCK}")),
+            "unexpected error: {err}"
+        );
         assert!(err.contains("BlockBodyIndicesNotFound(1)"), "unexpected error: {err}");
         assert!(!err.contains("SenderRecovery"), "unexpected error: {err}");
 
@@ -195,6 +211,26 @@ mod tests {
         let err = check(&datadir_with_checkpoints(&without_merkle), None).unwrap_err().to_string();
         assert!(err.contains("MerkleExecute at block 0"), "unexpected error: {err}");
         assert!(!err.contains("TransactionLookup"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn rejects_a_snapshot_block_below_the_migration_block() {
+        // The shape `stage drop tx-lookup` leaves: it resets the dropped stage and `Finish`.
+        let mut dropped = complete_checkpoints();
+        for (stage, block) in &mut dropped {
+            if matches!(*stage, StageId::TransactionLookup | StageId::Finish) {
+                *block = 0;
+            }
+        }
+        let err = check(&datadir_with_checkpoints(&dropped), None).unwrap_err().to_string();
+        assert!(err.contains("snapshot at block 0"), "unexpected error: {err}");
+        assert!(err.contains("below the migration block"), "unexpected error: {err}");
+
+        // The migration block is the first valid snapshot block, also for an explicit `--block`.
+        let dir = datadir_with_checkpoints(&complete_checkpoints());
+        check(&dir, Some(CEL2_MIGRATION_BLOCK_NUMBER)).unwrap();
+        let err = check(&dir, Some(CEL2_MIGRATION_BLOCK_NUMBER - 1)).unwrap_err().to_string();
+        assert!(err.contains("below the migration block"), "unexpected error: {err}");
     }
 
     #[test]
@@ -211,7 +247,10 @@ mod tests {
         let dir = datadir_with_checkpoints(&complete_checkpoints());
         let err = check(&dir, Some(FINISH_BLOCK + 1)).unwrap_err().to_string();
         assert!(
-            err.contains("--block 101 is above the source's Finish stage checkpoint 100"),
+            err.contains(&format!(
+                "--block {} is above the source's Finish stage checkpoint {FINISH_BLOCK}",
+                FINISH_BLOCK + 1
+            )),
             "unexpected error: {err}"
         );
 
