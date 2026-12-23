@@ -33,8 +33,9 @@
 //! an empty account (`NotYetWritten`). Advancing those stages here would risk skipping the
 //! prune-checkpoint write and cause empty historical reads (#192). Pruned `--full` /
 //! `--minimal` nodes never retain pre-migration history, so the un-downloaded pre-migration shards
-//! are not needed. The publisher (`snapshot-manifest`) reconciles the full migrated-chain stage set
-//! for the `--archive` path, where the RocksDB index *is* shipped.
+//! are not needed. On the `--archive` path the RocksDB index *is* shipped and no checkpoint is
+//! reset: the publisher (`snapshot-manifest`) refuses to package a datadir whose migrated-chain
+//! stage checkpoints are behind the snapshot block.
 //!
 //! # Workflow
 //!
