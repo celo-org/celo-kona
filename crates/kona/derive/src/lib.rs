@@ -35,3 +35,6 @@ pub use cgt_v2::{
     CgtV2AttributesBuilder, CgtV2BatchProvider, CgtV2Origin, CgtV2RecoveryState,
     ReceiptCacheProvider,
 };
+
+mod span_batch;
+pub use span_batch::CIP64_SPAN_TX_DECODER;

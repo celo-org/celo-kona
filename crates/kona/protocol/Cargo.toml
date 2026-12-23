@@ -21,9 +21,6 @@ workspace = true
 # Workspace
 celo-alloy-consensus.workspace = true
 
-# Kona
-kona-protocol.workspace = true
-
 # OP Alloy
 op-alloy-consensus.workspace = true
 

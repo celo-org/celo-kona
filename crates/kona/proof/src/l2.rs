@@ -15,7 +15,7 @@ use celo_alloy_consensus::{CeloBlock, CeloTxEnvelope, cgt_v2_group::CgtV2Upgrade
 use celo_derive::CgtV2RecoveryState;
 use celo_executor::CeloStatelessL2Builder;
 use celo_genesis::CeloRollupConfig;
-use celo_protocol::{convert_celo_block_to_op_block, convert_celo_block_to_op_block_checked};
+use celo_protocol::convert_celo_block_to_op_block;
 use kona_derive::L2ChainProvider;
 use kona_driver::PipelineCursor;
 use kona_executor::TrieDBProvider;
@@ -26,7 +26,6 @@ use kona_proof::{
     HintType, eip_2935_history_lookup, errors::OracleProviderError, l2::OracleL2ChainProvider,
 };
 use kona_protocol::{BatchValidationProvider, L2BlockInfo, to_system_config};
-use op_alloy_consensus::OpBlock;
 use op_alloy_rpc_types_engine::OpPayloadAttributes;
 use spin::RwLock;
 
@@ -235,6 +234,7 @@ impl<T: CommsClient + Send + Sync> CeloOracleL2ChainProvider<T> {
 #[async_trait]
 impl<T: CommsClient + Send + Sync> BatchValidationProvider for CeloOracleL2ChainProvider<T> {
     type Error = OracleProviderError;
+    type Tx = CeloTxEnvelope;
 
     async fn l2_block_info_by_number(
         &mut self,
@@ -256,16 +256,11 @@ impl<T: CommsClient + Send + Sync> BatchValidationProvider for CeloOracleL2Chain
             .map_err(OracleProviderError::BlockInfo)
     }
 
-    async fn block_by_number(&mut self, number: u64) -> Result<Arc<OpBlock>, OracleProviderError> {
-        // Fail closed on CIP-64: this is the transaction-content-sensitive consumer (it feeds the
-        // span-batch overlap check), so a silently dropped CIP-64 tx here could let a forged block
-        // pass. `system_config_by_l2_hash` below keeps the lossy conversion on purpose: it reads
-        // only the header and the L1-info deposit at `transactions[0]`, never a CIP-64 tx.
-        self.celo_block_by_number(number).await.and_then(|block| {
-            convert_celo_block_to_op_block_checked(block)
-                .map_err(OracleProviderError::OpBlockConversion)
-                .map(Arc::new)
-        })
+    async fn block_by_number(
+        &mut self,
+        number: u64,
+    ) -> Result<Arc<CeloBlock>, OracleProviderError> {
+        self.celo_block_by_number(number).await.map(Arc::new)
     }
 }
 
@@ -398,12 +393,306 @@ impl<T: CommsClient> CeloOracleL2ChainProvider<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloy_rlp::Encodable;
+    use crate::new_celo_oracle_pipeline;
+    use alloy_rlp::{Decodable, Encodable};
+    use alloy_trie::{EMPTY_ROOT_HASH, HashBuilder, Nibbles, proof::ProofRetainer};
     use core::sync::atomic::{AtomicUsize, Ordering};
+    use kona_derive::{
+        BatchStreamProvider, ChannelReader, DataAvailabilityProvider, Pipeline, PipelineError,
+        PipelineResult, StepResult,
+        test_utils::{TestChainProvider, TestChannelReaderProvider},
+    };
+    use kona_driver::TipCursor;
+    use kona_genesis::{ChainGenesis, HardForkConfig, L1ChainConfig};
     use kona_preimage::{
         HintWriterClient, PreimageKey, PreimageKeyType, PreimageOracleClient,
         errors::PreimageOracleResult,
     };
+    use kona_proof::CachingOracle;
+    use kona_protocol::{
+        Batch, BatchDropReason, BatchValidity, BlockInfo, DERIVATION_VERSION_0, Frame, SpanBatch,
+        SpanBatchElement,
+    };
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GoCip64Span {
+        channel: Bytes,
+        transactions: Vec<Vec<Bytes>>,
+        l1_header: Bytes,
+        l2_parent_header: Bytes,
+        l1_info: Bytes,
+        deposit: Bytes,
+        mismatched_cip64: Bytes,
+        mismatched_l1_info: Bytes,
+        wide_fee_channel: Bytes,
+        wide_fee_transaction: Bytes,
+    }
+
+    fn go_cip64_span() -> GoCip64Span {
+        // op-node's AppendSingularBatch, ToRawSpanBatch, and DeriveSpanBatch generated the
+        // fixture and checked the signed transaction bytes against the Go envelopes.
+        serde_json::from_str(include_str!("../testdata/go-cip64-span.json")).unwrap()
+    }
+
+    async fn decode_go_span(channel: Bytes) -> SpanBatch {
+        let mut cfg =
+            RollupConfig { block_time: 1, l2_chain_id: 42_220.into(), ..Default::default() };
+        cfg.genesis.l2_time = 1_000;
+        let channels = TestChannelReaderProvider::new(alloc::vec![Ok(Some(channel))]);
+        let mut reader = ChannelReader::new(channels, Arc::new(cfg))
+            .with_span_tx_decoder(celo_derive::CIP64_SPAN_TX_DECODER);
+        let Batch::Span(span) = reader.next_batch().await.unwrap() else {
+            panic!("expected a span batch");
+        };
+        span
+    }
+
+    #[tokio::test]
+    async fn go_cip64_span_decodes_to_identical_signed_transactions() {
+        let fixture = go_cip64_span();
+        let channels =
+            TestChannelReaderProvider::new(alloc::vec![Ok(Some(fixture.channel.clone()))]);
+        let mut op_reader = ChannelReader::new(channels, Arc::new(RollupConfig::default()));
+        assert!(op_reader.next_batch().await.is_err());
+
+        let span = decode_go_span(fixture.channel).await;
+        assert_eq!(span.batches.len(), fixture.transactions.len());
+        for (i, (block, txs)) in span.batches.iter().zip(fixture.transactions).enumerate() {
+            assert_eq!(block.timestamp, 1_001 + i as u64);
+            assert_eq!(block.epoch_num, 10);
+            assert_eq!(block.transactions, txs);
+        }
+        for (block, expected_parity) in span.batches.iter().zip([false, true]) {
+            let CeloTxEnvelope::Cip64(tx) =
+                CeloTxEnvelope::decode_2718_exact(&block.transactions[0]).unwrap()
+            else {
+                panic!("expected a CIP-64 transaction");
+            };
+            assert_eq!(tx.signature().v(), expected_parity);
+        }
+
+        // Go decodes the wire format before applying execution-level fee limits.
+        let wide_fee = decode_go_span(fixture.wide_fee_channel).await;
+        assert_eq!(wide_fee.batches[0].transactions[0], fixture.wide_fee_transaction);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn oracle_pipeline_derives_cip64_span_payload() {
+        let fixture = go_cip64_span();
+        let l1_header = Header::decode(&mut fixture.l1_header.as_ref()).unwrap();
+        let parent_header =
+            Sealed::new(Header::decode(&mut fixture.l2_parent_header.as_ref()).unwrap());
+        let origin = BlockInfo::new(
+            l1_header.hash_slow(),
+            l1_header.number,
+            l1_header.parent_hash,
+            l1_header.timestamp,
+        );
+        let parent_block = BlockInfo::new(
+            parent_header.seal(),
+            parent_header.number,
+            parent_header.parent_hash,
+            parent_header.timestamp,
+        );
+        let parent = L2BlockInfo::new(parent_block, origin.id(), 0);
+        let cfg = Arc::new(RollupConfig {
+            genesis: ChainGenesis {
+                l1: origin.id(),
+                l2: parent_block.id(),
+                l2_time: parent_block.timestamp,
+                system_config: Some(SystemConfig {
+                    gas_limit: parent_header.gas_limit,
+                    ..Default::default()
+                }),
+            },
+            block_time: 1,
+            seq_window_size: 10,
+            channel_timeout: 30,
+            l2_chain_id: 42_220.into(),
+            hardforks: HardForkConfig { holocene_time: Some(0), ..Default::default() },
+            ..Default::default()
+        });
+        let mut cursor = PipelineCursor::new(cfg.channel_timeout, origin);
+        cursor.advance(origin, TipCursor::new(parent, parent_header, B256::ZERO));
+        let mock = MockOracle {
+            preimages: Arc::new(BTreeMap::from([
+                (PreimageKey::new_keccak256(*parent.hash()), fixture.l2_parent_header.to_vec()),
+                (PreimageKey::new_keccak256(*EMPTY_ROOT_HASH), alloy_rlp::encode(TrieNode::Empty)),
+            ])),
+            ..Default::default()
+        };
+        let oracle = Arc::new(CachingOracle::new(8, mock.clone(), mock));
+        let l2 = CeloOracleL2ChainProvider::new(parent.hash(), cfg.clone(), oracle.clone());
+
+        let inclusion = BlockInfo::new(
+            B256::repeat_byte(0x11),
+            origin.number + 1,
+            origin.hash,
+            origin.timestamp + 12,
+        );
+        let mut l1 = TestChainProvider::default();
+        l1.insert_block(origin.number, origin);
+        l1.insert_header(origin.hash, l1_header);
+        l1.insert_block(inclusion.number, inclusion);
+        l1.insert_receipts(inclusion.hash, Vec::new());
+
+        let mut data = alloc::vec![DERIVATION_VERSION_0];
+        data.extend(Frame::new([0; 16], 0, fixture.channel.to_vec(), true).encode());
+        let da = FixtureFrame { inclusion: inclusion.hash, data: data.into(), read: false };
+        let mut pipeline = new_celo_oracle_pipeline(
+            cfg,
+            Arc::new(L1ChainConfig::default()),
+            Arc::new(RwLock::new(cursor)),
+            oracle,
+            da,
+            l1,
+            l2,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(pipeline.step(parent).await, StepResult::AdvancedOrigin);
+        assert_eq!(pipeline.step(parent).await, StepResult::PreparedAttributes);
+        let output = pipeline.next().expect("expected attributes from the fixture channel");
+        assert_eq!(output.parent, parent);
+        assert_eq!(output.derived_from, Some(inclusion));
+        assert_eq!(output.attributes.payload_attributes.timestamp, parent_block.timestamp + 1);
+        let txs = output.attributes.transactions.unwrap();
+        let (l1_info, batch_txs) = txs.split_first().unwrap();
+        assert!(matches!(
+            CeloTxEnvelope::decode_2718_exact(l1_info).unwrap(),
+            CeloTxEnvelope::Deposit(_)
+        ));
+        assert_eq!(batch_txs, fixture.transactions[0]);
+    }
+
+    #[derive(Debug)]
+    struct FixtureFrame {
+        inclusion: B256,
+        data: Bytes,
+        read: bool,
+    }
+
+    #[async_trait]
+    impl DataAvailabilityProvider for FixtureFrame {
+        type Item = Bytes;
+
+        async fn next(&mut self, block: &BlockInfo, _: Address) -> PipelineResult<Self::Item> {
+            if block.hash != self.inclusion || core::mem::replace(&mut self.read, true) {
+                return Err(PipelineError::Eof.temp());
+            }
+            Ok(self.data.clone())
+        }
+
+        fn clear(&mut self) {
+            self.read = false;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn go_cip64_span_checks_the_canonical_overlap() {
+        let fixture = go_cip64_span();
+        let mut span = SpanBatch {
+            batches: fixture
+                .transactions
+                .iter()
+                .map(|txs| SpanBatchElement {
+                    epoch_num: 10,
+                    transactions: txs.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let canonical_txs =
+            [&[fixture.l1_info.clone(), fixture.deposit], fixture.transactions[0].as_slice()]
+                .concat();
+        let (mut provider, safe_head) = overlap_provider(&canonical_txs);
+        let cfg = RollupConfig::default();
+        let parent = L2BlockInfo::default();
+        assert_eq!(
+            span.check_batch_overlap(&cfg, parent, safe_head, &mut provider).await,
+            BatchValidity::Accept,
+        );
+
+        let txs = &mut span.batches[0].transactions;
+        txs[0] = fixture.mismatched_cip64;
+        assert_eq!(
+            span.check_batch_overlap(&cfg, parent, safe_head, &mut provider).await,
+            BatchValidity::Drop(BatchDropReason::OverlappedTxMismatch),
+        );
+        let txs = &mut span.batches[0].transactions;
+        txs[0] = fixture.transactions[0][0].clone();
+        txs.swap(0, 1);
+        assert_eq!(
+            span.check_batch_overlap(&cfg, parent, safe_head, &mut provider).await,
+            BatchValidity::Drop(BatchDropReason::OverlappedTxMismatch),
+        );
+        let txs = &mut span.batches[0].transactions;
+        txs.swap(0, 1);
+        let last = txs.pop().unwrap();
+        assert_eq!(
+            span.check_batch_overlap(&cfg, parent, safe_head, &mut provider).await,
+            BatchValidity::Drop(BatchDropReason::OverlappedTxCountMismatch),
+        );
+        span.batches[0].transactions.push(last);
+
+        let mut other_origin_txs = canonical_txs;
+        other_origin_txs[0] = fixture.mismatched_l1_info;
+        let (mut other_provider, other_head) = overlap_provider(&other_origin_txs);
+        assert_eq!(
+            span.check_batch_overlap(&cfg, parent, other_head, &mut other_provider).await,
+            BatchValidity::Drop(BatchDropReason::OverlappedL1OriginMismatch),
+        );
+    }
+
+    fn overlap_provider(
+        transactions: &[Bytes],
+    ) -> (CeloOracleL2ChainProvider<MockOracle>, L2BlockInfo) {
+        let mut leaves: Vec<_> = transactions
+            .iter()
+            .enumerate()
+            .map(|(i, tx)| (Nibbles::unpack(alloy_rlp::encode(i)), tx))
+            .collect();
+        leaves.sort_unstable_by_key(|(key, _)| *key);
+        let retainer = ProofRetainer::from_iter(leaves.iter().map(|(key, _)| *key));
+        let mut trie = HashBuilder::default().with_proof_retainer(retainer);
+        for (key, tx) in leaves {
+            trie.add_leaf(key, tx);
+        }
+        let header = Header {
+            number: 1,
+            timestamp: 1_001,
+            transactions_root: trie.root(),
+            ..Default::default()
+        };
+        let mut preimages: BTreeMap<_, _> = trie
+            .take_proof_nodes()
+            .into_nodes_sorted()
+            .into_iter()
+            .map(|(_, node)| {
+                (
+                    PreimageKey::new(
+                        *alloy_primitives::keccak256(&node),
+                        PreimageKeyType::Keccak256,
+                    ),
+                    node.to_vec(),
+                )
+            })
+            .collect();
+        let hash = header.hash_slow();
+        preimages.insert(
+            PreimageKey::new(*hash, PreimageKeyType::Keccak256),
+            alloy_rlp::encode(&header),
+        );
+        let head = L2BlockInfo {
+            block_info: BlockInfo::new(hash, 1, B256::ZERO, 1_001),
+            ..Default::default()
+        };
+        (provider(&[header], preimages).0, head)
+    }
 
     /// A minimal in-memory [`CommsClient`] used to drive [`CeloOracleL2ChainProvider`] in tests.
     #[derive(Debug, Clone, Default)]

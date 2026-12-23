@@ -1,13 +1,14 @@
 //! Celo pipeline composition over the pinned upstream stages.
 //!
 //! Mirrors kona-proof's l1/pipeline.rs and kona-derive's pipeline/builder.rs at
-//! c9d5a6d69e1ec7efce7d453cc4cd9a424804bb9a. Only the attributes and batch guards differ.
+//! c9d5a6d69e1ec7efce7d453cc4cd9a424804bb9a, with Celo span decoding and CGTv2 handling.
 
 use alloc::{boxed::Box, sync::Arc};
 use alloy_primitives::B256;
 use async_trait::async_trait;
 use celo_derive::{
-    CgtV2AttributesBuilder, CgtV2BatchProvider, CgtV2RecoveryState, ReceiptCacheProvider,
+    CIP64_SPAN_TX_DECODER, CgtV2AttributesBuilder, CgtV2BatchProvider, CgtV2RecoveryState,
+    ReceiptCacheProvider,
 };
 use core::fmt::Debug;
 use kona_derive::{
@@ -86,7 +87,8 @@ where
     let retrieval = L1Retrieval::new(traversal, da);
     let frames = FrameQueue::new(retrieval, cfg.clone());
     let channels = ChannelProvider::new(cfg.clone(), frames);
-    let reader = ChannelReader::new(channels, cfg.clone());
+    let reader =
+        ChannelReader::new(channels, cfg.clone()).with_span_tx_decoder(CIP64_SPAN_TX_DECODER);
     let stream = BatchStream::new(reader, cfg.clone(), l2.clone());
     let batches = BatchProvider::new(cfg.clone(), stream, l2.clone());
     let guarded = CgtV2BatchProvider::new(cfg.clone(), batches, provider);

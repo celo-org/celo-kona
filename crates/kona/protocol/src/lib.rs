@@ -5,7 +5,4 @@
 extern crate alloc;
 
 mod celo_to_op;
-pub use celo_to_op::{
-    convert_celo_block_to_op_block, convert_celo_block_to_op_block_checked,
-    convert_celo_txs_to_op_txs,
-};
+pub use celo_to_op::{convert_celo_block_to_op_block, convert_celo_txs_to_op_txs};
