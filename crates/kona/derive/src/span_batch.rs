@@ -58,3 +58,31 @@ fn decode_integer<'a>(data: &mut &'a [u8]) -> Result<&'a [u8], SpanBatchError> {
     }
     Ok(value)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloy_primitives::{Signature, U256, hex};
+
+    #[test]
+    fn rejects_malformed_cip64_span_data() {
+        let fields = SpanBatchTxFields {
+            chain_id: 42_220,
+            nonce: 0,
+            gas: 21_000,
+            to: None,
+            signature: Signature::new(U256::ONE, U256::ONE, false),
+        };
+        assert!(decode_cip64(&hex!("c680010280c080"), fields).is_ok());
+
+        let cases: [(&str, &[u8]); 4] = [
+            ("leading zero in an integer", &hex!("c8820001010280c080")),
+            ("invalid fee currency length", &hex!("c680010280c001")),
+            ("extra item inside the list", &hex!("c780010280c08080")),
+            ("trailing data after the list", &hex!("c680010280c08080")),
+        ];
+        for (case, data) in cases {
+            assert_eq!(decode_cip64(data, fields), Err(INVALID_DATA), "{case}");
+        }
+    }
+}
